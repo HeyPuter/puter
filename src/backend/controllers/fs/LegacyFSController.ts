@@ -1967,6 +1967,9 @@ export class LegacyFSController extends PuterController {
         res.json({
             used: allowance.curr,
             capacity: allowance.max,
+            ...(allowance.versions !== undefined
+                ? { versions: allowance.versions }
+                : {}),
         });
     };
 

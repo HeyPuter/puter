@@ -28,7 +28,7 @@ import {
     isSystemActor,
     makeActor,
 } from '../../core/actor';
-import { teamAllowsPublicFolder } from '../../core/teamPolicy.js';
+import { teamAllowsPublicAccess } from '../../core/teamPolicy.js';
 import { PermissionUtil } from '../permission/permissionUtil';
 import { MANAGE_PERM_PREFIX } from '../permission/consts';
 import {
@@ -176,13 +176,17 @@ export class ACLService extends PuterService {
     /**
      * Returns true iff `actor` is allowed to perform `mode` access on
      * `resource`. With `publicFolders: false`, a Public folder's reach doesn't
-     * count for the actor asked about.
+     * count for the actor asked about; with `anyoneLinks: false`, neither does
+     * a link share's.
      */
     async check(
         actor: Actor,
         resource: ResourceDescriptor,
         mode: AclMode,
-        { publicFolders = true }: { publicFolders?: boolean } = {},
+        {
+            publicFolders = true,
+            anyoneLinks = true,
+        }: { publicFolders?: boolean; anyoneLinks?: boolean } = {},
     ): Promise<boolean> {
         if (isSystemActor(actor)) return true;
         if (typeof resource?.path !== 'string') return false;
@@ -259,7 +263,7 @@ export class ACLService extends PuterService {
                 if (
                     ((owner.email_confirmed ?? false) ||
                         owner.username === 'admin') &&
-                    (await teamAllowsPublicFolder(owner.id, this.stores))
+                    (await teamAllowsPublicAccess(owner.id, this.stores))
                 ) {
                     return true;
                 }
@@ -334,7 +338,7 @@ export class ACLService extends PuterService {
         }
 
         // An app reaches a link-shared node only through a grant, scanned above.
-        if (isAppActor(actor)) return false;
+        if (isAppActor(actor) || !anyoneLinks) return false;
 
         // Last: a link share on the node or a folder above it. Nothing in the
         // permission tables stands behind one, so it is read on its own.

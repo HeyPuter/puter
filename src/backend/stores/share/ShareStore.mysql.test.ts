@@ -77,6 +77,7 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
                     database,
                     migrationPaths: [migrationDir],
                 },
+                fileLibrary: { publicLinks: true },
             } as never);
             conn = await mysql.createConnection({ ...connection, database });
             [owner, newOwner] = [await makeUser(), await makeUser()];
@@ -105,6 +106,72 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
                     mode: 'write',
                 });
             }
+        });
+
+        it('keeps, replaces and clears the nonce of a link in one write', async () => {
+            const entry = await makeEntry();
+            const write = (
+                noAccount: {
+                    nonce: string;
+                    expiresAt?: number | null;
+                    replace: boolean;
+                } | null,
+            ) =>
+                server.stores.share.upsertAnyone({
+                    issuerUserId: owner.id,
+                    fsentryId: entry,
+                    mode: 'read',
+                    noAccount,
+                });
+            const expiresAt = Date.now() + 60_000;
+            const ask = { nonce: 'one', expiresAt, replace: false };
+            const made = await write(ask);
+            expect(made).toMatchObject({
+                link_nonce: 'one',
+                expires_at: expiresAt,
+            });
+            expect(await write({ nonce: 'two', replace: false })).toMatchObject(
+                { link_nonce: 'one', expires_at: expiresAt },
+            );
+            expect(
+                await write({ ...ask, nonce: 'two', expiresAt: null }),
+            ).toMatchObject({ link_nonce: 'one', expires_at: null });
+            expect(
+                await write({ ...ask, nonce: 'three', replace: true }),
+            ).toMatchObject({ link_nonce: 'three' });
+            expect(
+                await server.stores.share.getNoAccountLink(made!.uid),
+            ).toMatchObject({ link_nonce: 'three' });
+
+            // An ended link starts over once, whether or not an expiry is given.
+            const ended = Date.now() - 1;
+            await write({ ...ask, expiresAt: ended });
+            expect(
+                await write({ nonce: 'four', replace: false }),
+            ).toMatchObject({ link_nonce: 'four', expires_at: null });
+            await write({ ...ask, expiresAt: ended });
+            await write({ ...ask, nonce: 'five' });
+            expect(await write({ nonce: 'six', replace: false })).toMatchObject(
+                { link_nonce: 'five', expires_at: expiresAt },
+            );
+
+            expect(await write(null)).toMatchObject({
+                uid: made!.uid,
+                link_nonce: null,
+                expires_at: null,
+            });
+            expect(
+                await server.stores.share.getNoAccountLink(made!.uid),
+            ).toBeNull();
+            // Every listing's query, which only MySQL parses as MySQL does.
+            await server.stores.share.listOutbound(owner.id);
+            await server.stores.share.listOutboundApps(owner.id);
+            expect(
+                await server.stores.share.countOutbound(owner.id),
+            ).toBeGreaterThan(0);
+            expect(await server.stores.share.countOutboundApps(owner.id)).toBe(
+                1,
+            );
         });
 
         it('waits for a change of owner underway, then refuses', async () => {

@@ -38,6 +38,9 @@ export interface TaskClaim {
     leaseMs: number;
 }
 
+/** `last_error` of a task that its own run put off. */
+const POSTPONED = 'postponed';
+
 /**
  * Persistence for `background_tasks`: work queued once per (namespace, kind,
  * subject) and held by one run at a time. Lease times compare the primary's
@@ -47,14 +50,18 @@ export interface TaskClaim {
 export class BackgroundTaskStore extends PuterStore {
     /**
      * Queue the task, due `delayMs` from now. A row already queued keeps its
-     * payload; one still waiting for its first run moves up if this is sooner.
+     * payload; one still waiting for its first run moves up if this is sooner,
+     * and with `wake` so does one that was put off.
      */
     async enqueue(
         namespace: string,
         kind: string,
         subject: string,
         payload: string,
-        delayMs = 0,
+        {
+            delayMs = 0,
+            wake = false,
+        }: { delayMs?: number; wake?: boolean } = {},
     ): Promise<void> {
         const db = this.clients.db;
         const now = Date.now();
@@ -67,10 +74,13 @@ export class BackgroundTaskStore extends PuterStore {
         );
         if (inserted.anyRowsAffected) return;
         // Never a failed task: its wait is the backoff.
+        const mayMove = wake
+            ? `(\`attempts\` = 0 OR \`last_error\` = '${POSTPONED}')`
+            : '`attempts` = 0 AND `last_error` IS NULL';
         await db.write(
             `UPDATE \`background_tasks\` SET \`next_attempt_at\` = ${dueAt}, \`updated_at\` = ? ` +
                 'WHERE `namespace` = ? AND `kind` = ? AND `subject` = ? ' +
-                'AND `attempts` = 0 AND `lease_token` IS NULL ' +
+                `AND ${mayMove} AND \`lease_token\` IS NULL ` +
                 `AND \`next_attempt_at\` > ${dueAt}`,
             [delayMs, now, namespace, kind, subject, delayMs],
         );
@@ -198,17 +208,34 @@ export class BackgroundTaskStore extends PuterStore {
         return result.anyRowsAffected;
     }
 
+    /** Drop the task unless a run holds it. */
+    async cancel(
+        namespace: string,
+        kind: string,
+        subject: string,
+    ): Promise<void> {
+        await this.clients.db.write(
+            'DELETE FROM `background_tasks` ' +
+                'WHERE `namespace` = ? AND `kind` = ? AND `subject` = ? AND `lease_token` IS NULL',
+            [namespace, kind, subject],
+        );
+    }
+
     /**
      * Give the task up, due again `delayMs` from now. With `error` the attempt
-     * counts as failed; without, the run was only cut short. False once another
-     * run holds the task.
+     * counts as failed; without, the run was only cut short, or put it off if
+     * `postponed`. False once another run holds the task.
      */
     async release(
         namespace: string,
         kind: string,
         subject: string,
         token: string,
-        { delayMs, error }: { delayMs: number; error: string | null },
+        {
+            delayMs,
+            error,
+            postponed = false,
+        }: { delayMs: number; error: string | null; postponed?: boolean },
     ): Promise<boolean> {
         const db = this.clients.db;
         const failed = error === null ? '' : '`attempts` = `attempts` + 1, ';
@@ -217,7 +244,15 @@ export class BackgroundTaskStore extends PuterStore {
                 `\`next_attempt_at\` = ${db.nowMsExpr()} + ?, \`lease_until\` = NULL, ` +
                 '`lease_token` = NULL, `lease_owner` = NULL, `updated_at` = ? ' +
                 'WHERE `namespace` = ? AND `kind` = ? AND `subject` = ? AND `lease_token` = ?',
-            [error, delayMs, Date.now(), namespace, kind, subject, token],
+            [
+                error ?? (postponed ? POSTPONED : null),
+                delayMs,
+                Date.now(),
+                namespace,
+                kind,
+                subject,
+                token,
+            ],
         );
         return result.anyRowsAffected;
     }

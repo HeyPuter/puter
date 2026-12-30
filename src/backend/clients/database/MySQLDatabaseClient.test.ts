@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IConfig } from '../../types';
+import { ReadUnansweredError } from './DatabaseClient.js';
 import { MySQLDatabaseClient } from './MySQLDatabaseClient.js';
 
 interface FakeConnection {
@@ -217,6 +218,146 @@ const writeHeader = (header: Record<string, unknown>) => [header, undefined];
 beforeEach(() => {
     createdPools.length = 0;
     createPoolMock.mockClear();
+});
+
+describe('MySQLDatabaseClient.readAlone', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    const within = (ms: number) => ({ deadline: Date.now() + ms });
+    const replicated = async () => {
+        const client = await startClient({ replica: { host: 'replica' } });
+        const [primary, replica] = createdPools;
+        primary!.respond = replica!.respond = () => [
+            [{ from: 'alone' }],
+            undefined,
+        ];
+        return { client, primary: primary!, replica: replica! };
+    };
+    /** Has `pool` hand out its connections only after `ms`. */
+    const makeWait = (pool: FakePool, ms: number) => {
+        const { getConnection } = pool.promise();
+        pool.promise = () => ({
+            getConnection: async () => {
+                await new Promise((resolve) => setTimeout(resolve, ms));
+                return getConnection();
+            },
+        });
+    };
+
+    it('sends each statement by itself, limited in the server', async () => {
+        const { client, primary, replica } = await replicated();
+        const reads = Promise.all([
+            client.readAlone('SELECT ? AS a', [1], within(1500)),
+            client.readAlone('\n  select ? AS b', [2], within(1)),
+        ]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await reads).toEqual(Array(2).fill([{ from: 'alone' }]));
+        expect(replica.calls).toEqual([
+            {
+                sql: 'SELECT /*+ MAX_EXECUTION_TIME(1500) */ ? AS a',
+                values: [1],
+            },
+            { sql: 'SELECT /*+ MAX_EXECUTION_TIME(1) */ ? AS b', values: [2] },
+        ]);
+        for (const { release } of replica.connections)
+            expect(release).toHaveBeenCalledTimes(1);
+        expect(primary.calls).toEqual([]);
+    });
+
+    it('takes the wait for a connection off the limit', async () => {
+        const { client, replica } = await replicated();
+        makeWait(replica, 300);
+        const read = client.readAlone('SELECT 2', [], within(1000));
+        await vi.advanceTimersByTimeAsync(300);
+        await read;
+        expect(replica.calls.map(({ sql }) => sql)).toEqual([
+            'SELECT /*+ MAX_EXECUTION_TIME(700) */ 2',
+        ]);
+    });
+
+    it('never sends a statement whose time is up', async () => {
+        const { client, replica } = await replicated();
+        await expect(
+            client.readAlone('SELECT 2', [], within(0)),
+        ).rejects.toThrow(ReadUnansweredError);
+        expect(replica.connections).toHaveLength(0);
+
+        // Still going while it waits, so that whoever counts it knows.
+        makeWait(replica, 20_000);
+        const settled = vi.fn();
+        const read = expect(
+            client.readAlone('SELECT 2', [], within(50)).finally(settled),
+        ).rejects.toThrow(ReadUnansweredError);
+        await vi.advanceTimersByTimeAsync(19_000);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        await read;
+        expect(replica.calls).toEqual([]);
+        expect(replica.connections).toHaveLength(1);
+        expect(replica.connections[0]!.release).toHaveBeenCalledTimes(1);
+    });
+
+    it('goes on for as long as its statement does', async () => {
+        const { client, replica } = await replicated();
+        replica.respond = () =>
+            new Promise((resolve) => {
+                setTimeout(() => resolve([[{ n: 1 }], undefined]), 10_000);
+            });
+        const settled = vi.fn();
+        const read = client
+            .readAlone('SELECT 2', [], within(50))
+            .finally(settled);
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await read).toEqual([{ n: 1 }]);
+    });
+
+    it('drops the connection of a server that never answers', async () => {
+        const { client, replica } = await replicated();
+        replica.respond = () => new Promise(() => {});
+        const read = expect(
+            client.readAlone('SELECT 2', [], within(50)),
+        ).rejects.toThrow(ReadUnansweredError);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await read;
+        expect(replica.connections[0]!.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives up a limited read, once, when it is stopped or has no replica', async () => {
+        for (const code of ['ER_QUERY_TIMEOUT', 'ECONNRESET']) {
+            createdPools.length = 0;
+            const { client, primary, replica } = await replicated();
+            replica.respond = () => {
+                throw codedError(code);
+            };
+            await expect(
+                client.readAlone('SELECT 2', [], within(50)),
+            ).rejects.toThrow(ReadUnansweredError);
+            expect(replica.calls).toHaveLength(1);
+            expect(replica.connections[0]!.release).toHaveBeenCalledTimes(1);
+            expect(primary.calls).toEqual([]);
+        }
+    });
+
+    it('fails over only without a limit, and says when a query is wrong', async () => {
+        const { client, primary, replica } = await replicated();
+        primary.respond = () => rowSets([{ from: 'batch' }]);
+        replica.respond = () => {
+            throw codedError('ECONNRESET');
+        };
+        const read = client.readAlone('SELECT 2');
+        await vi.runAllTimersAsync();
+        expect(await read).toEqual([{ from: 'batch' }]);
+        expect(primary.calls).toHaveLength(1);
+        replica.respond = () => {
+            throw codedError('ER_PARSE_ERROR');
+        };
+        await expect(
+            client.readAlone('SELEC', [], within(50)),
+        ).rejects.toMatchObject({ code: 'ER_PARSE_ERROR' });
+    });
 });
 
 describe('MySQLDatabaseClient — pool construction', () => {
@@ -716,12 +857,12 @@ describe('MySQLDatabaseClient — batchWrite in a single round trip', () => {
     const DEFAULT_MODE =
         'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,' +
         'NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
-    const isBatch = (sql: string) => sql.startsWith('START TRANSACTION');
+    const isBatch = (sql: string) => sql.includes('START TRANSACTION');
 
     /**
      * A client whose pool answers the sql_mode probe with `mode`, a text batch
-     * with one header per statement (or `batchAnswer`), and anything else
-     * with one header.
+     * with one header per statement (or `batchAnswer`), and anything else with
+     * one header.
      */
     const start = async (
         opts: { mode?: string; batchAnswer?: (sql: string) => unknown } = {},
@@ -798,6 +939,40 @@ describe('MySQLDatabaseClient — batchWrite in a single round trip', () => {
         ]);
     });
 
+    it('lowers the isolation of that one transaction when asked', async () => {
+        const isolation = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED';
+        const entry = {
+            statement: 'DELETE FROM `x` WHERE `a` = ?',
+            values: [1],
+        };
+        const { client, pool } = await start({
+            batchAnswer: () => [
+                [header(0), header(0), header(3), header(0)],
+                undefined,
+            ],
+        });
+        const [result] = await client.batchWrite([entry], {
+            singleRoundTrip: true,
+            readCommitted: true,
+        });
+        expect(result!.affectedRows).toBe(3);
+        expect(batchQueries(pool)).toEqual([
+            [
+                `${isolation};\nSTART TRANSACTION;\n${entry.statement};\nCOMMIT`,
+                [1],
+            ],
+        ]);
+
+        createdPools.length = 0;
+        const prepared = await start();
+        await prepared.client.batchWrite([entry], { readCommitted: true });
+        const conn = prepared.pool.connections[0]!;
+        expect(conn.query.mock.calls).toEqual([[isolation]]);
+        expect(conn.query.mock.invocationCallOrder[0]).toBeLessThan(
+            conn.beginTransaction.mock.invocationCallOrder[0]!,
+        );
+    });
+
     it('reads the sql_mode once per pool', async () => {
         const { client, pool } = await start();
         for (let i = 0; i < 3; i++) {
@@ -813,7 +988,10 @@ describe('MySQLDatabaseClient — batchWrite in a single round trip', () => {
 
     it.each([
         ['NO_BACKSLASH_ESCAPES', `${DEFAULT_MODE},NO_BACKSLASH_ESCAPES`],
-        ['ANSI_QUOTES', `REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE`],
+        [
+            'ANSI_QUOTES',
+            `REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE`,
+        ],
     ])('uses prepared statements when the sql_mode has %s', async (_, mode) => {
         const { client, pool } = await start({ mode });
         const results = await client.batchWrite(
@@ -895,23 +1073,35 @@ describe('MySQLDatabaseClient — batchWrite in a single round trip', () => {
     });
 
     it.each([
-        ['one result short (no COMMIT)', () => [[header(0), header(1)], undefined]],
-        ['one result too many', () => [[header(0), header(1), header(0), header(0)], undefined]],
-        ['a row set in place of a header', () => [[header(0), [], header(0)], undefined]],
+        [
+            'one result short (no COMMIT)',
+            () => [[header(0), header(1)], undefined],
+        ],
+        [
+            'one result too many',
+            () => [[header(0), header(1), header(0), header(0)], undefined],
+        ],
+        [
+            'a row set in place of a header',
+            () => [[header(0), [], header(0)], undefined],
+        ],
         ['no result array', () => [header(0), undefined]],
-    ])('rolls back, destroys the connection and throws on %s', async (_, batchAnswer) => {
-        const { client, pool } = await start({ batchAnswer });
-        await expect(
-            client.batchWrite(
-                [{ statement: 'UPDATE `x` SET `a` = 1', values: [] }],
-                { singleRoundTrip: true },
-            ),
-        ).rejects.toThrow(/unexpected results/);
-        const conn = pool.connections[0]!;
-        expect(conn.rollback).toHaveBeenCalledTimes(1);
-        expect(conn.destroy).toHaveBeenCalledTimes(1);
-        expect(conn.release).not.toHaveBeenCalled();
-    });
+    ])(
+        'rolls back, destroys the connection and throws on %s',
+        async (_, batchAnswer) => {
+            const { client, pool } = await start({ batchAnswer });
+            await expect(
+                client.batchWrite(
+                    [{ statement: 'UPDATE `x` SET `a` = 1', values: [] }],
+                    { singleRoundTrip: true },
+                ),
+            ).rejects.toThrow(/unexpected results/);
+            const conn = pool.connections[0]!;
+            expect(conn.rollback).toHaveBeenCalledTimes(1);
+            expect(conn.destroy).toHaveBeenCalledTimes(1);
+            expect(conn.release).not.toHaveBeenCalled();
+        },
+    );
 
     it('refuses an entry holding several statements before connecting', async () => {
         const { client, pool } = await start();
@@ -941,19 +1131,58 @@ describe('MySQLDatabaseClient — batchWrite in a single round trip', () => {
 
     // Each falls back to exactly what the call does without the option.
     it.each([
-        ['a trailing -- comment', { statement: 'UPDATE `x` SET `a` = ? -- note', values: [1] }],
-        ['a trailing # comment', { statement: 'UPDATE `x` SET `a` = ? # note', values: [1] }],
-        ['a block comment', { statement: 'UPDATE /* x */ `x` SET `a` = ?', values: [1] }],
-        ['more values than placeholders', { statement: 'UPDATE `x` SET `a` = ?', values: [1, 2] }],
-        ['fewer values than placeholders', { statement: 'UPDATE `x` SET `a` = ?, `b` = ?', values: [1] }],
-        ['an undefined value', { statement: 'UPDATE `x` SET `a` = ?', values: [undefined] }],
-        ['a double-quoted literal', { statement: 'UPDATE `x` SET `a` = "b" WHERE `c` = ?', values: [1] }],
-        ['a ? inside a quoted literal', { statement: "UPDATE `x` SET `a` = 'why?' WHERE `c` = ?", values: [1] }],
-        ['a ? inside backticks', { statement: 'UPDATE `x?` SET `a` = ?', values: [1] }],
-        ['an identifier placeholder', { statement: 'UPDATE ?? SET `a` = ?', values: ['x', 1] }],
+        [
+            'a trailing -- comment',
+            { statement: 'UPDATE `x` SET `a` = ? -- note', values: [1] },
+        ],
+        [
+            'a trailing # comment',
+            { statement: 'UPDATE `x` SET `a` = ? # note', values: [1] },
+        ],
+        [
+            'a block comment',
+            { statement: 'UPDATE /* x */ `x` SET `a` = ?', values: [1] },
+        ],
+        [
+            'more values than placeholders',
+            { statement: 'UPDATE `x` SET `a` = ?', values: [1, 2] },
+        ],
+        [
+            'fewer values than placeholders',
+            { statement: 'UPDATE `x` SET `a` = ?, `b` = ?', values: [1] },
+        ],
+        [
+            'an undefined value',
+            { statement: 'UPDATE `x` SET `a` = ?', values: [undefined] },
+        ],
+        [
+            'a double-quoted literal',
+            {
+                statement: 'UPDATE `x` SET `a` = "b" WHERE `c` = ?',
+                values: [1],
+            },
+        ],
+        [
+            'a ? inside a quoted literal',
+            {
+                statement: "UPDATE `x` SET `a` = 'why?' WHERE `c` = ?",
+                values: [1],
+            },
+        ],
+        [
+            'a ? inside backticks',
+            { statement: 'UPDATE `x?` SET `a` = ?', values: [1] },
+        ],
+        [
+            'an identifier placeholder',
+            { statement: 'UPDATE ?? SET `a` = ?', values: ['x', 1] },
+        ],
         ['a CALL', { statement: 'CALL `p`(?)', values: [1] }],
         ['a SELECT', { statement: 'SELECT ? FROM `x`', values: [1] }],
-        ['an unclosed quote', { statement: "UPDATE `x` SET `a` = 'b WHERE `c` = ?", values: [1] }],
+        [
+            'an unclosed quote',
+            { statement: "UPDATE `x` SET `a` = 'b WHERE `c` = ?", values: [1] },
+        ],
     ])('falls back to prepared statements for %s', async (_, entry) => {
         const ok = { statement: 'UPDATE `y` SET `z` = ?', values: [2] };
         const run = async (opts?: { singleRoundTrip: boolean }) => {
@@ -1139,7 +1368,9 @@ describe('MySQLDatabaseClient — migrations', () => {
     const fromFiles = (pool: (typeof createdPools)[number]) =>
         pool.calls
             .map((c) => c.sql)
-            .filter((sql) => /^(CREATE TABLE \w+ \(id|INSERT INTO schema_)/.test(sql));
+            .filter((sql) =>
+                /^(CREATE TABLE \w+ \(id|INSERT INTO schema_)/.test(sql),
+            );
 
     it('applies files in name order, recording each, on a session it then ends', async () => {
         writeFileSync(

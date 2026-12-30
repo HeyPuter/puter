@@ -264,6 +264,13 @@ export const userRelatedActor = (actor: Actor): Actor => {
     };
 };
 
+/**
+ * Whose write the current request's is. Puter filing into an account is
+ * nobody's own.
+ */
+export const actingUserId = (): number | undefined =>
+    Context.get('platformWrite') ? undefined : Context.get('actor')?.user?.id;
+
 /** How many events handler runs led to a write by this actor. */
 export const handlerDepthOf = (actor: Actor | undefined | null): number =>
     actor?.handlerDepth ?? 0;

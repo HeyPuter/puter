@@ -60,7 +60,7 @@ const statImpl = async function (...args) {
         cacheKey = puter.fsCacheKey('item', options.path);
     }
 
-    if ( cacheKey && options.consistency === 'eventual' && !options.returnSubdomains && !options.returnPermissions && !options.returnVersions && !options.returnSize && !options.returnShares ) {
+    if ( cacheKey && options.consistency === 'eventual' && !options.returnSubdomains && !options.returnPermissions && !options.returnVersions && !options.returnSize && !options.returnShares && !options.customMetadata ) {
         const cachedResult = await puter._cache.get(cacheKey);
         if ( cachedResult ) {
             return cachedResult;
@@ -78,10 +78,11 @@ const statImpl = async function (...args) {
         returnVersions: options.returnVersions,
         returnSize: options.returnSize,
         returnShares: options.returnShares,
+        customMetadata: options.customMetadata,
         consistency: options.consistency,
     });
 
-    return await dedupe(deduplicationKey, () => {
+    const send = (callbacks) => {
         const body = {};
         if ( options.uid !== undefined ) {
             body.uid = options.uid;
@@ -101,8 +102,7 @@ const statImpl = async function (...args) {
             // The token travels in the payload rather than the auth header.
             authHeader: false,
             body,
-            success: options.success,
-            error: options.error,
+            ...callbacks,
             transform: (result) => {
                 if ( Array.isArray(result?.shares) ) {
                     result.shares = result.shares.map(toShare);
@@ -114,6 +114,51 @@ const statImpl = async function (...args) {
                 return result;
             },
         });
+    };
+
+    // Callers sharing a request only run the first one's callbacks.
+    if ( ! options.customMetadata ) {
+        return await dedupe(deduplicationKey, () =>
+            send({ success: options.success, error: options.error }));
+    }
+
+    // Only `/fs/stat` returns metadata, and its item shape differs from
+    // `/stat`'s, so the field is taken from it and added to the usual one.
+    const shared = dedupe(deduplicationKey, async () => {
+        const target = options.uid !== undefined
+            ? { uid: options.uid }
+            : { path: getAbsolutePathForApp(options.path) };
+        const statV2 = (selector) => fsRequest.call(this, {
+            endpoint: '/fs/stat',
+            body: { ...selector, customMetadata: true },
+        });
+        let [item, v2] = await Promise.all([send({}), statV2(target)]);
+        // Another file can take the path between the two requests.
+        if ( v2.uid !== item.uid ) v2 = await statV2({ uid: item.uid });
+        return v2.customMetadata === undefined
+            ? item
+            : { ...item, customMetadata: v2.customMetadata };
+    });
+
+    // Each caller's own callbacks, ending as `fsRequest` ends when one throws:
+    // a throwing `success` goes to `error` and rejects, and a throwing `error`
+    // leaves the call unsettled.
+    return await new Promise((resolve, reject) => {
+        shared.then(
+            (result) => {
+                try {
+                    if ( typeof options.success === 'function' ) options.success(result);
+                    resolve(result);
+                } catch (e) {
+                    if ( typeof options.error === 'function' ) options.error(e);
+                    reject(e);
+                }
+            },
+            (e) => {
+                if ( typeof options.error === 'function' ) options.error(e);
+                reject(e);
+            },
+        );
     });
 };
 

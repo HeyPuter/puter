@@ -44,8 +44,8 @@ export type ShareEventRecipient =
     | { kind: 'team'; teamUid: string; name: string | null }
     /** An invite to an address with no confirmed account. */
     | { kind: 'email'; email: string }
-    /** Anyone with the link. */
-    | { kind: 'anyone' };
+    /** Anyone with the link; `requireAccount: false` when it needs no account. */
+    | { kind: 'anyone'; requireAccount?: false };
 
 /** Accounts by id, and session or access token ids. */
 export type AuthForget = { userIds?: number[]; credentialIds?: string[] };
@@ -894,6 +894,13 @@ export type EventMap = {
         uid: string;
         contentsOnly: boolean;
     };
+    /**
+     * Files about to go without `fs.remove.node`, as deleting an account does:
+     * whatever was derived from them goes too. Emitted with
+     * `emitAndWaitConcurrently`; a listener that throws keeps their rows, so
+     * the deletion is tried again.
+     */
+    'fs.purge.files': { entries: FSEntry[] };
     /** What a copy was asked for, once per call, as `fs.remove.root` is. */
     'fs.copy.root': { source: FSEntry; copy: FSEntry };
     /**
@@ -915,6 +922,8 @@ export type EventMap = {
         old_path: string;
         new_path: string;
     };
+    /** A file's metadata values changed. `actorUserId` is null for the server. */
+    'fs.metadata.updated': { entry: FSEntry; actorUserId: number | null };
     'fs.storage.upload-progress': {
         upload_tracker: unknown;
         context: unknown;
@@ -943,7 +952,8 @@ export type EventMap = {
     /**
      * Access was given or its mode changed, once per call. With `isNew` false,
      * the recipient already had some access from this issuer. An invite emits
-     * again for the account that claims it.
+     * again for the account that claims it. A link that needs no account also
+     * emits, with `isNew` false, when its expiry or address changes.
      */
     'share.granted': {
         entry: FSEntry;
@@ -951,6 +961,10 @@ export type EventMap = {
         recipient: ShareEventRecipient;
         mode: string;
         isNew: boolean;
+        /** When a link that needs no account ends (ms); null for never. */
+        expiresAt?: number | null;
+        /** A standing link that needs no account was given a new address. */
+        rotated?: true;
     };
     /**
      * Access was taken back, once per call, whatever else was withdrawn with
@@ -1197,6 +1211,8 @@ export type EventMap = {
     };
     /** Links on these nodes were removed; read them from the primary. */
     'outer.share.linksRevoked': { fsentryIds: number[]; uuids: string[] };
+    /** The same within each cluster, for per-process caches of open links. */
+    'pubsub.share.linksRevoked': { uuids: string[] };
     /**
      * A user's subscription set changed, so every process must drop its cached
      * "does this user have any subscriptions" answer. Carries the counter the
@@ -1239,6 +1255,8 @@ export type EventMap = {
      * reason as the events generation bump: a per-process cache.
      */
     'outer.pubsub.share.ownerShared': { ownerUserId: number };
+    /** An owner's files are indexed for search from now on. */
+    'outer.pubsub.fileSearch.libraryCreated': { ownerUserId: number };
     /**
      * Share handles were retired or changed, so every process must drop its
      * cached copy. `outer.pubsub.*` because the cache is a per-process map.
@@ -1316,9 +1334,9 @@ export type EventMap = {
         thumbnail?: string | null;
     };
     /**
-     * `uuid` is the entry the thumbnail belongs to. `sessionKey` is set when
-     * an upload session completes; a stored pointer is kept only with it, and
-     * only the one minted for that session.
+     * `uuid` is the entry the thumbnail belongs to. `sessionKey` is set when an
+     * upload session completes; a stored pointer is kept only with it, and only
+     * the one minted for that session.
      */
     'thumbnail.created': { url: string; uuid: string; sessionKey?: string };
     /** A thumbnail `uuid`'s entry stopped pointing at; `url` is as stored. */

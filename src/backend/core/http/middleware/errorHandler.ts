@@ -19,6 +19,7 @@
 
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { isCharsetMismatch } from '../../../util/dbError.js';
+import { redactLinkTokens } from '../../../util/publicLinkToken.js';
 import { HttpError, isHttpError } from '../HttpError';
 
 interface ErrorHandlerOptions {
@@ -68,7 +69,7 @@ export const createErrorHandler = (
         opts.onUnhandled ??
         ((err, req) => {
             console.error(
-                `[v2] unhandled error on ${req.method} ${req.url}:`,
+                `[v2] unhandled error on ${req.method} ${redactLinkTokens(req.url)}:`,
                 err,
             );
         });
@@ -87,7 +88,7 @@ export const createErrorHandler = (
             // Names the route so its lookup can refuse the value itself.
             if (isCharsetMismatch(err)) {
                 console.warn(
-                    `[v2] ${req.method} ${req.path}: value outside the column charset`,
+                    `[v2] ${req.method} ${redactLinkTokens(req.path)}: value outside the column charset`,
                 );
             }
             err = translated;

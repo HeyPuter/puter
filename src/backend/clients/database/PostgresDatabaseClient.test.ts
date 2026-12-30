@@ -18,8 +18,9 @@
  */
 
 import type { FieldDef, QueryResult } from 'pg';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IConfig } from '../../types';
+import { ReadUnansweredError } from './DatabaseClient.js';
 import { DatabaseClientFactory } from './index.js';
 import {
     mapPostgresWriteResult,
@@ -117,10 +118,10 @@ class RecordingPool implements PostgresPool {
     readonly calls: QueryCall[] = [];
 
     constructor(
-        private readonly client: RecordingPoolClient =
-            new RecordingPoolClient(),
-        private readonly nextResult: QueryResult<Record<string, unknown>> =
-            queryResult(),
+        private readonly client: RecordingPoolClient = new RecordingPoolClient(),
+        private readonly nextResult: QueryResult<
+            Record<string, unknown>
+        > = queryResult(),
     ) {}
 
     async query(
@@ -146,9 +147,7 @@ describe('PostgresDatabaseClient', () => {
     });
 
     it('maps pg write results to the shared WriteResult shape', () => {
-        expect(
-            mapPostgresWriteResult(queryResult([{ id: '42' }], 1)),
-        ).toEqual({
+        expect(mapPostgresWriteResult(queryResult([{ id: '42' }], 1))).toEqual({
             insertId: 42,
             affectedRows: 1,
             anyRowsAffected: true,
@@ -224,17 +223,15 @@ describe('PostgresDatabaseClient', () => {
         const client = new PostgresDatabaseClient(postgresConfig(), () => pool);
         await client.onServerStart();
 
-        await expect(client.read('SELECT * FROM `sessions`')).resolves.toEqual(
-            [
-                {
-                    uuid: 'session-1',
-                    created_at: 1710000000,
-                    last_activity: 1710000001,
-                    expires_at: 1710000002,
-                    revoked_at: null,
-                },
-            ],
-        );
+        await expect(client.read('SELECT * FROM `sessions`')).resolves.toEqual([
+            {
+                uuid: 'session-1',
+                created_at: 1710000000,
+                last_activity: 1710000001,
+                expires_at: 1710000002,
+                revoked_at: null,
+            },
+        ]);
         await expect(client.pread('SELECT * FROM `sessions`')).resolves.toEqual(
             [
                 {
@@ -251,32 +248,24 @@ describe('PostgresDatabaseClient', () => {
     it('rejects unsafe int8 values instead of losing precision', async () => {
         const pool = new RecordingPool(
             new RecordingPoolClient(),
-            queryResult(
-                [{ id: '9007199254740992' }],
-                1,
-                [int8Field('id')],
-            ),
+            queryResult([{ id: '9007199254740992' }], 1, [int8Field('id')]),
         );
         const client = new PostgresDatabaseClient(postgresConfig(), () => pool);
         await client.onServerStart();
 
-        await expect(client.read('SELECT `id` FROM `sessions`')).rejects.toThrow(
-            'safe integer',
-        );
+        await expect(
+            client.read('SELECT `id` FROM `sessions`'),
+        ).rejects.toThrow('safe integer');
     });
 
     it('normalizes tryHardRead rows returned by a replica', async () => {
         const primaryPool = new RecordingPool(
             new RecordingPoolClient(),
-            queryResult([{ created_at: '1' }], 1, [
-                int8Field('created_at'),
-            ]),
+            queryResult([{ created_at: '1' }], 1, [int8Field('created_at')]),
         );
         const replicaPool = new RecordingPool(
             new RecordingPoolClient(),
-            queryResult([{ created_at: '2' }], 1, [
-                int8Field('created_at'),
-            ]),
+            queryResult([{ created_at: '2' }], 1, [int8Field('created_at')]),
         );
         const pools = [primaryPool, replicaPool];
         let nextPoolIndex = 0;
@@ -299,9 +288,7 @@ describe('PostgresDatabaseClient', () => {
     it('normalizes tryHardRead rows returned by primary fallback', async () => {
         const primaryPool = new RecordingPool(
             new RecordingPoolClient(),
-            queryResult([{ created_at: '3' }], 1, [
-                int8Field('created_at'),
-            ]),
+            queryResult([{ created_at: '3' }], 1, [int8Field('created_at')]),
         );
         const replicaPool = new RecordingPool(
             new RecordingPoolClient(),
@@ -353,8 +340,7 @@ describe('PostgresDatabaseClient', () => {
 
         const results = await client.batchWrite([
             {
-                statement:
-                    'UPDATE `user` SET `username` = ? WHERE `id` = ?',
+                statement: 'UPDATE `user` SET `username` = ? WHERE `id` = ?',
                 values: ['ada', 1],
             },
             {
@@ -475,6 +461,120 @@ describe('PostgresDatabaseClient', () => {
                 'COMMIT',
             ]);
         }
+    });
+
+    describe('readAlone', () => {
+        beforeEach(() => vi.useFakeTimers());
+        afterEach(() => vi.useRealTimers());
+
+        const within = (ms: number) => ({ deadline: Date.now() + ms });
+        /** A client whose connections come after `waitMs`. */
+        const startWith = async (conn: RecordingPoolClient, waitMs = 0) => {
+            const pool = new RecordingPool(conn);
+            const client = new PostgresDatabaseClient(
+                postgresConfig(),
+                () => pool,
+            );
+            await client.onServerStart();
+            pool.connect = async () => {
+                if (waitMs > 0)
+                    await new Promise((resolve) => setTimeout(resolve, waitMs));
+                return conn;
+            };
+            return client;
+        };
+
+        it('limits a read to what is left of its time', async () => {
+            const conn = new RecordingPoolClient();
+            const client = await startWith(conn, 300);
+            const read = client.readAlone(
+                'SELECT `id` FROM `apps` WHERE `id` = ?',
+                [7],
+                within(1000),
+            );
+            await vi.advanceTimersByTimeAsync(300);
+            await read;
+            expect(conn.calls.map(({ text }) => text)).toEqual([
+                'BEGIN READ ONLY; SET LOCAL statement_timeout = 700',
+                'SELECT "id" FROM "apps" WHERE "id" = $1',
+                'COMMIT',
+            ]);
+            expect(conn.released).toBe(true);
+        });
+
+        it('never sends a statement whose time is up', async () => {
+            const conn = new RecordingPoolClient();
+            const client = await startWith(conn, 20_000);
+            const settled = vi.fn();
+            const read = expect(
+                client.readAlone('SELECT 2', [], within(50)).finally(settled),
+            ).rejects.toThrow(ReadUnansweredError);
+            // Still going while it waits, so that whoever counts it knows.
+            await vi.advanceTimersByTimeAsync(19_000);
+            expect(settled).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1_000);
+            await read;
+            expect(conn.calls).toEqual([]);
+            expect(conn.released).toBe(true);
+        });
+
+        it('sends no query when opening the transaction took too long', async () => {
+            const conn = new RecordingPoolClient();
+            const query = conn.query.bind(conn);
+            conn.query = async (text, values) => {
+                if (text.startsWith('BEGIN'))
+                    await new Promise((resolve) => setTimeout(resolve, 80));
+                return query(text, values);
+            };
+            const client = await startWith(conn);
+            const read = expect(
+                client.readAlone('SELECT 2', [], within(50)),
+            ).rejects.toThrow(ReadUnansweredError);
+            await vi.advanceTimersByTimeAsync(80);
+            await read;
+            expect(conn.calls.map(({ text }) => text)).toEqual([
+                'BEGIN READ ONLY; SET LOCAL statement_timeout = 50',
+                'COMMIT',
+            ]);
+            expect(conn.released).toBe(true);
+        });
+
+        it('drops the connection of a server that never answers', async () => {
+            const conn = new RecordingPoolClient();
+            const release = vi.spyOn(conn, 'release');
+            conn.query = () => new Promise(() => {});
+            const client = await startWith(conn);
+            const read = expect(
+                client.readAlone('SELECT 2', [], within(50)),
+            ).rejects.toThrow(ReadUnansweredError);
+            await vi.advanceTimersByTimeAsync(60_000);
+            await read;
+            expect(release.mock.calls).toEqual([[true]]);
+        });
+
+        it('says when a read was stopped', async () => {
+            for (const [code, stopped] of [
+                ['57014', true],
+                ['ECONNRESET', true],
+                ['42601', false],
+            ] as const) {
+                const conn = new RecordingPoolClient();
+                const query = conn.query.bind(conn);
+                conn.query = async (text, values) => {
+                    const result = await query(text, values);
+                    if (text.startsWith('SELECT'))
+                        throw Object.assign(new Error('stopped'), { code });
+                    return result;
+                };
+                const client = await startWith(conn);
+                const read = client.readAlone('SELECT 2', [], within(50));
+                await (stopped
+                    ? expect(read).rejects.toThrow(ReadUnansweredError)
+                    : expect(read).rejects.toMatchObject({ code }));
+                expect(conn.calls.at(-1)!.text).toBe('COMMIT');
+                expect(conn.released).toBe(true);
+            }
+        });
     });
 
     it('leaves the pool open through prepare-shutdown; only onServerShutdown closes it', async () => {

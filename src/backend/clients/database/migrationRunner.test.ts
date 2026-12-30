@@ -27,6 +27,7 @@ import {
     findMigrations,
     waitForMigrations,
 } from './migrationRunner.js';
+import { isLegacyMigration } from './legacySqliteVersion.js';
 import { SqliteDatabaseClient } from './SqliteDatabaseClient.js';
 
 let dir: string;
@@ -213,8 +214,19 @@ describe('on a SQLite file', () => {
 
     it('adopts an older database whole or not at all', async () => {
         put('more/sqlite/9001_a.sql');
-        const { recorded } = await start();
         const Database = (await import('better-sqlite3')).default;
+        // Bundled files the older release didn't have, held back for now.
+        const seed = new Database(join(dir, 'db.sqlite'));
+        seed.exec(
+            'CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)',
+        );
+        for (const { name } of findMigrations('sqlite', config()))
+            if (!isLegacyMigration(name))
+                seed.prepare(
+                    'INSERT INTO schema_migrations (name) VALUES (?)',
+                ).run(name);
+        seed.close();
+        const { recorded } = await start();
         const db = new Database(join(dir, 'db.sqlite'));
         db.exec(
             "DROP TABLE schema_migrations; INSERT INTO user (uuid, username) VALUES ('u', 'kept')",

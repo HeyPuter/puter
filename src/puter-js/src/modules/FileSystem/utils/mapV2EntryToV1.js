@@ -54,6 +54,7 @@ const mapV2EntryToV1 = (entry) => {
         suggested_apps: entry.suggestedApps,
         associated_app: entry.associatedApp ?? null,
         appdata_app,
+        ...(entry.customMetadata === undefined ? {} : { customMetadata: entry.customMetadata }),
     };
 };
 

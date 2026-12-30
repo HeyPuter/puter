@@ -65,6 +65,11 @@ export async function toClientShare(
             : {}),
         // A link share: no holder of any kind, this is what says so.
         ...(share.anyone ? { anyone: true } : {}),
+        // Only on a link that needs no account, so any other reads as before.
+        ...(share.requireAccount === false
+            ? { requireAccount: false, expiresAt: share.expiresAt ?? null }
+            : {}),
+        ...(share.url === undefined ? {} : { url: share.url }),
         // Set on a share call only, so a listing stays silent about it.
         ...(share.isNew === undefined ? {} : { is_new: share.isNew }),
         uid_entry: share.entryUid,

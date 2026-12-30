@@ -82,6 +82,11 @@ export interface FSEntryWriteInput {
     thumbnail?: string | null;
     associatedAppId?: number | null;
     overwrite?: boolean;
+    /**
+     * Only overwrite the file with this uid: refused if another one, or none,
+     * is at `path`, or if what it holds would not be kept as a version.
+     */
+    expectedUid?: string;
     dedupeName?: boolean;
     createMissingParents?: boolean;
     immutable?: boolean;
@@ -99,6 +104,8 @@ export interface FSEntryCreateInput extends FSEntryWriteInput {
      * there, or nothing, is a 409.
      */
     replaceOnly?: boolean;
+    /** The entry this is a copy of, whose stored file metadata it is given. */
+    copyOf?: number;
 }
 
 export interface PendingUploadSession {

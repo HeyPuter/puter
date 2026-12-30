@@ -25,10 +25,16 @@ import { Context } from '../../core/context.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import { Controller, Get, Post } from '../../core/http/decorators.js';
 import { asNumber, asRecord } from '../../core/http/requestBody.js';
+import type { RouteRateLimit } from '../../core/http/types.js';
 import {
     FS_ROUTE_REFUSAL,
     type ResourceDescriptor,
 } from '../../services/acl/ACLService.js';
+import {
+    isFileSearchRequest,
+    parseFileSearchCountsRequest,
+    parseFileSearchRequest,
+} from '../../services/fileSearch/searchRequest.js';
 import { clientParentUid } from '../../services/fs/rootListing.js';
 import { appDataScopeForActor } from '../../services/permission/appDataScopes.js';
 import {
@@ -37,7 +43,6 @@ import {
     normalizeAbsolutePath,
 } from '../../services/fs/resolveNode.js';
 import {
-    maskEntryPath,
     maskPathForRequest,
     resolveSharePath,
 } from '../../services/fs/sharePathMask.js';
@@ -58,6 +63,7 @@ import type {
     FSEntryWriteInput,
     PendingUploadSession,
 } from '../../stores/fs/FSEntry.js';
+import type { FSEntryPage } from '../../stores/fs/FSEntryStore.js';
 import {
     awaitLater,
     runWithConcurrencyLimit,
@@ -70,6 +76,11 @@ import {
 import { listClientShares } from '../share/clientShare.js';
 import { SHARE_LIST_LIMIT } from '../share/limits.js';
 import { consumeRouteRateLimit } from '../../core/http/middleware/rateLimit.js';
+import type { MetadataValue } from '../../stores/fileMetadata/types.js';
+import {
+    assertFileLibraryEnabled,
+    fileLibraryFor,
+} from '../../util/fileLibrary.js';
 import { PuterController } from '../types.js';
 import { STORAGE_OP_COSTS } from '../../services/metering/costs.js';
 import {
@@ -81,11 +92,15 @@ import {
     FS_READ_LIMIT,
     FS_READDIR_LIMIT,
     FS_SEARCH_CONCURRENT,
+    FS_SEARCH_COUNT_CONCURRENT,
+    FS_SEARCH_COUNT_LIMIT,
     FS_SEARCH_LIMIT,
+    FS_SEARCH_REQUEST_LIMIT,
     FS_STAT_LIMIT,
     FS_WRITE_CONCURRENT,
     FS_WRITE_LIMIT,
 } from './limits.js';
+import { storageAllowanceMaxOf, toClientEntry } from './clientEntry.js';
 import {
     assertAccess as assertLegacyAccess,
     emitGuiItemEvent,
@@ -103,6 +118,8 @@ import type {
     ClientCompleteWriteResponse,
     ClientFSEntry,
     ClientReaddirEntry,
+    ClientSearchCounts,
+    ClientSearchResult,
     ClientSignedWriteResponse,
     ClientSignMultipartPartsResponse,
     ClientWriteResponse,
@@ -147,7 +164,19 @@ class UploadProgressTracker implements UploadProgressTrackerLike {
 // Hard cap on how many levels below the target a recursive readdir descends.
 const MAX_READDIR_DEPTH = 10;
 const DEFAULT_BATCH_ACL_CHECK_CONCURRENCY = 32;
+const METADATA_CHECK_CONCURRENCY = 8;
+/** Entries on one page of a listing with metadata. */
+const MAX_METADATA_PAGE = 1000;
 const DEFAULT_BATCH_WRITE_SIDE_EFFECT_CONCURRENCY = 8;
+
+/** An app that names no folder only gets the name search. */
+const asksForFileSearch = (req: Request): boolean => {
+    const body = asRecord(req.body);
+    return (
+        isFileSearchRequest(body) &&
+        !(req.actor?.effectiveApp && (body.path ?? undefined) === undefined)
+    );
+};
 
 @Controller('/fs')
 export class FSController extends PuterController {
@@ -1166,96 +1195,56 @@ export class FSController extends PuterController {
             entry.isDir &&
             wantsSize &&
             (await this.#canAccess(actor, descriptor, 'list'));
+        const wantsMetadata =
+            this.#wantsCustomMetadata(actor, body) &&
+            this.#hasCustomMetadata(entry) &&
+            (await this.#canAccess(actor, descriptor, 'read'));
 
-        const [subtreeSize, suggestedApps, shareFlags, shares, parentUid] =
-            await Promise.all([
-                mayReadSize
-                    ? this.services.fs.getSubtreeSize(entry.userId, entry.path)
-                    : undefined,
-                this.services.suggestedApps.getSuggestedApps(entry),
-                this.services.share.shareFlags(actor, [entry]),
-                wantsShares
-                    ? listClientShares(
-                          this.services.share,
-                          this.clients.event,
-                          actor,
-                          entry.uuid,
-                      )
-                    : undefined,
-                clientParentUid(
-                    actor,
-                    entry,
-                    this.services.acl,
-                    this.stores.permission,
-                ),
-            ]);
+        const [
+            subtreeSize,
+            suggestedApps,
+            shareFlags,
+            shares,
+            parentUid,
+            metadata,
+        ] = await Promise.all([
+            mayReadSize
+                ? this.services.fs.getSubtreeSize(entry.userId, entry.path)
+                : undefined,
+            this.services.suggestedApps.getSuggestedApps(entry),
+            this.services.share.shareFlags(actor, [entry]),
+            wantsShares
+                ? listClientShares(
+                      this.services.share,
+                      this.clients.event,
+                      actor,
+                      entry.uuid,
+                  )
+                : undefined,
+            clientParentUid(
+                actor,
+                entry,
+                this.services.acl,
+                this.stores.permission,
+            ),
+            wantsMetadata
+                ? this.services.fileMetadata.getValuesFor([entry])
+                : undefined,
+        ]);
         entry.suggestedApps = suggestedApps;
 
         res.json({
-            ...this.#toClientEntry(
+            ...toClientEntry(
                 entry,
                 shareFlags.get(entry.uuid) ?? null,
                 parentUid,
             ),
             ...(subtreeSize !== undefined ? { size: subtreeSize } : {}),
             ...(shares !== undefined ? { shares } : {}),
+            ...(metadata
+                ? { customMetadata: metadata.get(entry.uuid) ?? {} }
+                : {}),
         });
-    }
-
-    /**
-     * Strip backend-internal fields before returning an entry to a client.
-     * Storage location (bucket/region), the owner's numeric id, and the
-     * capability-token columns are never used by clients and must not leak to
-     * callers who only hold `see`/`list` on the entry — a share recipient, or
-     * (with public folders enabled) any authenticated user. The legacy read
-     * path already curates its output; this does the same for the v2 routes.
-     *
-     * `parentUid` is `entry.parentUid` unless `parentUidOverride` is passed
-     * (even as `null`) — callers reading a scoped access token's home pass the
-     * result of `clientParentUid` to hide it there.
-     */
-    #toClientEntry(
-        entry: FSEntry,
-        isShared?: boolean | null,
-        parentUidOverride?: string | null,
-    ): ClientFSEntry {
-        // Allowlist, not a denylist: a denylist silently ships every column
-        // added to `fsentries` later. Omits the numeric primary keys (`id`,
-        // `parentId`, `associatedAppId`), the storage columns, the owning
-        // `userId`, and the `publicToken`/`fileRequestToken` capability tokens.
-        //
-        // Tolerant of partially-hydrated entries: write/mkdir paths return a
-        // freshly-built entry that hasn't been through a subdomain join.
-        const subdomains = entry.subdomains ?? [];
-        return {
-            uuid: entry.uuid,
-            uid: entry.uid ?? entry.uuid,
-            parentUid:
-                parentUidOverride !== undefined
-                    ? parentUidOverride
-                    : (entry.parentUid ?? null),
-            path: maskEntryPath(entry),
-            name: entry.name,
-            isDir: entry.isDir,
-            isShortcut: entry.isShortcut,
-            shortcutTo: entry.shortcutTo ?? null,
-            isSymlink: entry.isSymlink,
-            symlinkPath: entry.symlinkPath ?? null,
-            isPublic: entry.isPublic ?? null,
-            immutable: entry.immutable,
-            metadata: entry.metadata ?? null,
-            modified: entry.modified,
-            created: entry.created ?? null,
-            accessed: entry.accessed ?? null,
-            size: entry.size ?? null,
-            layout: entry.layout ?? null,
-            subdomains,
-            workers: entry.workers ?? [],
-            hasWebsite: entry.hasWebsite ?? subdomains.length > 0,
-            suggestedApps: entry.suggestedApps ?? [],
-            // Read paths pass a value; write responses leave it off entirely.
-            ...(isShared === undefined ? {} : { isShared }),
-        };
     }
 
     /**
@@ -1273,7 +1262,7 @@ export class FSController extends PuterController {
         const { fsEntry, ...rest } = response;
         return {
             ...rest,
-            ...(fsEntry ? { fsEntry: this.#toClientEntry(fsEntry) } : {}),
+            ...(fsEntry ? { fsEntry: toClientEntry(fsEntry) } : {}),
         };
     }
 
@@ -1295,7 +1284,7 @@ export class FSController extends PuterController {
     ): Omit<T, 'fsEntry'> & { fsEntry: ClientFSEntry } {
         return {
             ...response,
-            fsEntry: this.#toClientEntry(response.fsEntry),
+            fsEntry: toClientEntry(response.fsEntry),
         };
     }
 
@@ -1339,6 +1328,15 @@ export class FSController extends PuterController {
         // below the target. Always paginated.
         const recursive = this.#toBoolean(body.recursive) === true;
 
+        const customMetadata = this.#wantsCustomMetadata(actor, body);
+        if (customMetadata && !paginated && !recursive) {
+            throw new HttpError(
+                400,
+                '`customMetadata` needs a paged listing: pass `cursor`, null for the first page',
+                { legacyCode: 'bad_request' },
+            );
+        }
+
         if (this.#isRootPathRef(body)) {
             if (recursive) {
                 throw new HttpError(
@@ -1355,15 +1353,18 @@ export class FSController extends PuterController {
                 this.services.acl,
                 this.stores.permission,
             );
-            const rootItems = await this.#toReaddirEntries(actor, rootChildren);
             if (paginated) {
                 res.json({
-                    items: rootItems,
-                    ...(includeTotal ? { total: rootItems.length } : {}),
+                    ...(await this.#toReaddirPage(
+                        actor,
+                        { entries: rootChildren },
+                        customMetadata,
+                    )),
+                    ...(includeTotal ? { total: rootChildren.length } : {}),
                 });
                 return;
             }
-            res.json(rootItems);
+            res.json(await this.#toReaddirEntries(actor, rootChildren));
             return;
         }
 
@@ -1378,7 +1379,11 @@ export class FSController extends PuterController {
         // codes and the same app-actor 404 masking on denial.
         await assertLegacyAccess(this.services.acl, actor, parent.path, 'list');
 
-        const limit = this.#toNumberOrUndefined(body.limit);
+        const asked = this.#toNumberOrUndefined(body.limit);
+        const limit =
+            customMetadata && asked !== undefined
+                ? Math.min(asked, MAX_METADATA_PAGE)
+                : asked;
         const offset = this.#toNumberOrUndefined(body.offset);
         const sortByRaw =
             typeof (body.sortBy ?? body.sort_by) === 'string'
@@ -1426,8 +1431,12 @@ export class FSController extends PuterController {
                     : undefined,
             ]);
             res.json({
-                items: await this.#toReaddirEntries(actor, page.entries),
-                ...(page.cursor ? { cursor: page.cursor } : {}),
+                ...(await this.#toReaddirPage(
+                    actor,
+                    page,
+                    customMetadata,
+                    parent,
+                )),
                 ...(total !== undefined ? { total } : {}),
             });
             return;
@@ -1449,8 +1458,12 @@ export class FSController extends PuterController {
                     : undefined,
             ]);
             res.json({
-                items: await this.#toReaddirEntries(actor, page.entries),
-                ...(page.cursor ? { cursor: page.cursor } : {}),
+                ...(await this.#toReaddirPage(
+                    actor,
+                    page,
+                    customMetadata,
+                    parent,
+                )),
                 ...(total !== undefined ? { total } : {}),
             });
             return;
@@ -1463,6 +1476,37 @@ export class FSController extends PuterController {
             sortOrder,
         });
         res.json(await this.#toReaddirEntries(actor, children));
+    }
+
+    /**
+     * What a paged listing answers. With metadata it ends early where that gets
+     * too much for one page; the root's, which has no cursor, goes on without.
+     */
+    async #toReaddirPage(
+        actor: Actor,
+        page: Pick<FSEntryPage, 'entries' | 'cursor'> & Partial<FSEntryPage>,
+        customMetadata: boolean,
+        parent?: FSEntry,
+    ): Promise<{ items: ClientReaddirEntry[]; cursor?: string }> {
+        const [items, metadata] = await Promise.all([
+            this.#toReaddirEntries(actor, page.entries),
+            customMetadata
+                ? this.#readableMetadata(actor, page.entries, parent)
+                : undefined,
+        ]);
+        const { entries, cursorAfter } = page;
+        const end = (cursorAfter && metadata?.end) ?? entries.length;
+        const cursor =
+            end < entries.length
+                ? cursorAfter!(entries[end - 1]!)
+                : page.cursor;
+        return {
+            items: items.slice(0, end).map((item) => {
+                const values = metadata?.values.get(item.uuid);
+                return values ? { ...item, customMetadata: values } : item;
+            }),
+            ...(cursor ? { cursor } : {}),
+        };
     }
 
     /**
@@ -1482,7 +1526,7 @@ export class FSController extends PuterController {
         ]);
         return Promise.all(
             entries.map(async (entry) => ({
-                ...this.#toClientEntry(
+                ...toClientEntry(
                     entry,
                     shareFlags.get(entry.uuid) ?? null,
                     await clientParentUid(
@@ -1507,6 +1551,59 @@ export class FSController extends PuterController {
         );
     }
 
+    #wantsCustomMetadata(actor: Actor, body: Record<string, unknown>): boolean {
+        return (
+            fileLibraryFor(this.config, actor.user.id).metadata &&
+            this.#toBoolean(body.customMetadata) === true
+        );
+    }
+
+    /** Its owner has the last word on whether an entry has any to show. */
+    #hasCustomMetadata(entry: FSEntry): boolean {
+        return fileLibraryFor(this.config, entry.userId).metadata;
+    }
+
+    /**
+     * The metadata of those of `listed` the actor can read, by uuid; a listing
+     * can hold more than that. Read on `parent` covers all it lists. Only up to
+     * `end`, where a page has to stop.
+     */
+    async #readableMetadata(
+        actor: Actor,
+        listed: FSEntry[],
+        parent?: FSEntry,
+    ): Promise<{
+        values: Map<string, Record<string, MetadataValue>>;
+        end: number;
+    }> {
+        const entries = listed.filter((entry) =>
+            this.#hasCustomMetadata(entry),
+        );
+        const readsAll =
+            parent !== undefined &&
+            entries.length > 0 &&
+            (await this.#canAccess(actor, parent.path, 'read'));
+        const allowed = readsAll
+            ? entries.map(() => true)
+            : await runWithConcurrencyLimit(
+                  entries,
+                  METADATA_CHECK_CONCURRENCY,
+                  (entry) => this.#canAccess(actor, entry.path, 'read'),
+              );
+        const readable = entries.filter((_, index) => allowed[index]);
+        const { values, count } =
+            await this.services.fileMetadata.getValuesForPage(readable);
+        const beyond = readable[count];
+        return {
+            values: new Map(
+                readable
+                    .slice(0, count)
+                    .map((entry) => [entry.uuid, values.get(entry.uuid) ?? {}]),
+            ),
+            end: beyond ? listed.indexOf(beyond) : listed.length,
+        };
+    }
+
     async #attachSuggestedApps(entries: FSEntry[]): Promise<void> {
         const suggestions =
             await this.services.suggestedApps.getSuggestedAppsForEntries(
@@ -1520,6 +1617,45 @@ export class FSController extends PuterController {
         }
     }
 
+    /** With filters, a folder, a total or paging. */
+    @Post('/search', {
+        subdomain: 'api',
+        matches: asksForFileSearch,
+        requireVerified: true,
+        allowAccessToken: true,
+        rateLimit: FS_SEARCH_REQUEST_LIMIT,
+        concurrent: FS_SEARCH_CONCURRENT,
+    })
+    async searchFiles(req: Request, res: Response) {
+        const actor = this.#requireActor(req);
+        assertFileLibraryEnabled(this.config, 'metadata', actor.user.id);
+        const request = parseFileSearchRequest(asRecord(req.body));
+        if (request.includeTotal)
+            await this.#chargeRateLimit(req, FS_SEARCH_COUNT_LIMIT);
+
+        const found = await this.services.fileSearchQuery.search(
+            actor,
+            request,
+            await this.#searchFolder(actor, request),
+        );
+        const items = await this.#toReaddirEntries(actor, found.entries);
+        const { metadata } = found;
+        const result: ClientSearchResult = {
+            items: metadata
+                ? items.map((item) => ({
+                      ...item,
+                      customMetadata: metadata.get(item.uuid) ?? {},
+                  }))
+                : items,
+            ...(found.cursor ? { cursor: found.cursor } : {}),
+            ...(found.total !== undefined ? { total: found.total } : {}),
+            ...(found.indexing ? { indexing: true } : {}),
+            ...(found.sharesOmitted ? { sharesOmitted: true } : {}),
+        };
+        res.json(result);
+    }
+
+    /** By name alone. */
     @Post('/search', {
         subdomain: 'api',
         requireVerified: true,
@@ -1548,7 +1684,77 @@ export class FSController extends PuterController {
             limit ?? 200,
             appDataScopeForActor(actor),
         );
-        res.json(results.map((entry) => this.#toClientEntry(entry)));
+        res.json(results.map((entry) => toClientEntry(entry)));
+    }
+
+    /** How many files a search finds, and by which values. */
+    @Post('/search/counts', {
+        subdomain: 'api',
+        requireVerified: true,
+        allowAccessToken: true,
+        rateLimit: FS_SEARCH_COUNT_LIMIT,
+        concurrent: FS_SEARCH_COUNT_CONCURRENT,
+    })
+    async countSearch(req: Request, res: Response) {
+        const actor = this.#requireActor(req);
+        assertFileLibraryEnabled(this.config, 'metadata', actor.user.id);
+        const request = parseFileSearchCountsRequest(asRecord(req.body));
+        const folder = await this.#searchFolder(actor, request);
+        if (!folder && actor.effectiveApp) {
+            throw new HttpError(400, 'An app has to name a folder in `path`', {
+                legacyCode: 'bad_request',
+            });
+        }
+        const { total, fields, indexing, sharesOmitted } =
+            await this.services.fileSearchQuery.counts(actor, request, folder);
+        const counts: ClientSearchCounts = {
+            ...(total !== undefined ? { total } : {}),
+            fields,
+            ...(indexing ? { indexing: true } : {}),
+            ...(sharesOmitted ? { sharesOmitted: true } : {}),
+        };
+        res.json(counts);
+    }
+
+    /**
+     * The folder a search names, which the actor can read. Refused while
+     * metadata is off for its owner.
+     */
+    async #searchFolder(
+        actor: Actor,
+        { path }: { path?: string },
+    ): Promise<FSEntry | undefined> {
+        if (path === undefined) {
+            // A scoped token was given items, so it has to say which it means.
+            this.#refuseScopedToken(actor);
+            return undefined;
+        }
+        const folder = await this.#resolveEntryForRequest({ path });
+        await this.#assertAccess(actor, folder.path, 'read');
+        assertFileLibraryEnabled(this.config, 'metadata', folder.userId);
+        if (!folder.isDir) {
+            throw new HttpError(400, 'Target is not a directory', {
+                legacyCode: 'dest_is_not_a_directory',
+            });
+        }
+        return folder;
+    }
+
+    /** What the route gate answers where it doesn't admit scoped tokens. */
+    #refuseScopedToken(actor: Actor): void {
+        if (!actor.accessToken || actor.accessToken.fullAccess) return;
+        throw new HttpError(
+            403,
+            'Access tokens are not allowed to access this resource',
+            { legacyCode: 'forbidden' },
+        );
+    }
+
+    async #chargeRateLimit(req: Request, spec: RouteRateLimit): Promise<void> {
+        if (await consumeRouteRateLimit(req, spec)) return;
+        throw new HttpError(429, 'Too many requests.', {
+            legacyCode: 'too_many_requests',
+        });
     }
 
     @Get('/read', {
@@ -1632,7 +1838,7 @@ export class FSController extends PuterController {
                 ) ?? false,
         });
         this.#emitGuiItemEvent('outer.gui.item.added', entry);
-        res.json(this.#toClientEntry(entry));
+        res.json(toClientEntry(entry));
     }
 
     @Post('/touch', {
@@ -1673,7 +1879,7 @@ export class FSController extends PuterController {
             createMissingParents:
                 this.#toBoolean(body.create_missing_parents) ?? false,
         });
-        res.json(this.#toClientEntry(entry));
+        res.json(toClientEntry(entry));
     }
 
     @Post('/rename', {
@@ -1697,7 +1903,7 @@ export class FSController extends PuterController {
         const userId = this.#getActorUserId(req);
         const renamed = await this.services.fs.rename(userId, entry, newName);
         this.#emitGuiItemEvent('outer.gui.item.updated', renamed);
-        res.json(this.#toClientEntry(renamed));
+        res.json(toClientEntry(renamed));
     }
 
     @Post('/delete', {
@@ -1782,7 +1988,7 @@ export class FSController extends PuterController {
             { old_path: source.path },
             replacedByMove(overwriteTarget, moved, newName ?? source.name),
         );
-        res.json(this.#toClientEntry(moved));
+        res.json(toClientEntry(moved));
     }
 
     @Post('/copy', {
@@ -1838,7 +2044,7 @@ export class FSController extends PuterController {
             undefined,
             replaced,
         );
-        res.json(this.#toClientEntry(copy));
+        res.json(toClientEntry(copy));
     }
 
     @Post('/mkshortcut', {
@@ -1874,7 +2080,7 @@ export class FSController extends PuterController {
             dedupeName: this.#toBoolean(body.dedupe_name) ?? true,
         });
         this.#emitGuiItemEvent('outer.gui.item.added', shortcut);
-        res.json(this.#toClientEntry(shortcut));
+        res.json(toClientEntry(shortcut));
     }
 
     // -- Read-side helpers -----------------------------------------------
@@ -2154,6 +2360,14 @@ export class FSController extends PuterController {
             normalizedFileMetadata.overwrite = overwrite;
         }
 
+        const expectedUid = this.#firstDefined(
+            metadataRecord.expectedUid,
+            fallbackRecord.expectedUid,
+        );
+        if (expectedUid !== undefined) {
+            normalizedFileMetadata.expectedUid = expectedUid;
+        }
+
         const dedupeName = this.#toBoolean(
             this.#firstDefined(
                 metadataRecord.dedupeName,
@@ -2333,30 +2547,8 @@ export class FSController extends PuterController {
         };
     }
 
-    #toStorageCapacityCandidate(value: unknown): number | undefined {
-        const capacity = Number(value);
-        if (!Number.isFinite(capacity) || capacity < 0) {
-            return undefined;
-        }
-        return capacity;
-    }
-
     #getStorageAllowanceMaxOverride(req: Request): number | undefined {
-        // free_storage / actual_free_storage are user-row fields not on
-        // the ActorUser type. Access via the escape hatch until a proper
-        // storage-quota mechanism is in place.
-        const actorUser = req.actor?.user as
-            Record<string, unknown> | undefined;
-
-        const candidates = [
-            this.#toStorageCapacityCandidate(actorUser?.free_storage),
-            this.#toStorageCapacityCandidate(actorUser?.actual_free_storage),
-        ].filter((candidate): candidate is number => candidate !== undefined);
-
-        if (candidates.length === 0) {
-            return undefined;
-        }
-        return Math.max(...candidates);
+        return storageAllowanceMaxOf(req.actor);
     }
 
     /**

@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { posix as pathPosix } from 'node:path';
 import type { TransformCallback } from 'node:stream';
 import { finished, Readable, Transform } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { v4 as uuidv4 } from 'uuid';
 import type {
     EventKey,
@@ -29,6 +30,7 @@ import type {
 } from '../../clients/event/types.js';
 import {
     Actor,
+    actingUserId,
     handlerDepthOf,
     isAccountContext,
     isAppActor,
@@ -48,9 +50,12 @@ import {
     PendingUploadCreateInput,
     PendingUploadSession,
 } from '../../stores/fs/FSEntry.js';
+import type { FSEntryPage } from '../../stores/fs/FSEntryStore.js';
 import {
     clampSignedUploadExpirySeconds,
     isIncompleteBodyError,
+    isInvalidRangeError,
+    isKeptVersion,
     UploadBodyStalledError,
     isMissingObjectError,
     isRejectedPartsError,
@@ -58,12 +63,14 @@ import {
 import { toUploadReservationBytes } from '../../stores/fs/UploadReservationStore.js';
 import type {
     MultipartCompletePart,
+    ObjectHead,
     ServerUploadInput,
     SignedUploadResult,
 } from '../../stores/fs/s3Types.js';
 import {
     isPurgeRoot,
     type FSEntryStore,
+    unexpectedWriteTarget,
     writeTargetChanged,
 } from '../../stores/fs/FSEntryStore.js';
 import type { puterStores } from '../../stores/index.js';
@@ -78,9 +85,15 @@ import {
     isUniqueViolation,
 } from '../../util/dbError.js';
 import { entryNamesMatch, foldCase } from '../../util/entryNames.js';
+import {
+    assertFileLibraryEnabled,
+    fileLibraryFor,
+    fileLibrarySwitches,
+} from '../../util/fileLibrary.js';
 import { withRedisLock } from '../../util/redisLock.js';
 import { AclMode } from '../acl/ACLService.js';
 import type { puterServices } from '../index.js';
+import type { JobRunContext } from '../jobs/JobScheduler.js';
 import {
     APP_DATA_FS_MODE_CLASSES,
     appDataFolderPages,
@@ -98,6 +111,10 @@ import {
 } from '../permission/fsPathPermission.js';
 import { PermissionUtil } from '../permission/permissionUtil.js';
 import { PuterService } from '../types.js';
+import {
+    versionsUnavailable,
+    type WrittenVersion,
+} from './FileVersionService.js';
 import {
     isOwnersTrash,
     isTildePath,
@@ -161,6 +178,23 @@ const UPLOAD_RESERVATION_SETTLE_MS = 60_000;
 export const MAX_PENDING_UPLOADS_PER_OWNER = 10_000;
 /** How long after bytes are copied onto a file its size is checked against them. */
 export const SIZE_CHECK_DELAY_MS = 10_000;
+/** Tries at making a file's row describe a restored version, and their spacing. */
+const RESTORE_ROW_ATTEMPTS = 4;
+const RESTORE_ROW_RETRY_MS = 100;
+/**
+ * How long a restore has to finish by itself before its task looks: a minute,
+ * and two more per GB, which is copied twice.
+ */
+const RESTORE_TASK_DELAY_MS = 60_000;
+const RESTORE_TASK_DELAY_MS_PER_BYTE = (2 * 60_000) / 1024 ** 3;
+/** Names the restore that made an object, in the object's metadata. */
+const RESTORE_MARK = 'puter-restore';
+/** What a restore's task saves once only the staged copy is left to delete. */
+const RESTORE_RECORDED = 'recorded';
+/** Parts of a large version a restore copies at once: it is copied twice. */
+const RESTORE_PARTS_AT_ONCE = 4;
+/** How long a restore may hold the room it needs. */
+const RESTORE_RESERVATION_SECONDS = 60 * 60;
 
 const RESERVED_METADATA_KEYS: readonly string[] = ['objectKey'];
 
@@ -306,6 +340,10 @@ class RemovalStopped extends Error {}
 
 /** Background task that deletes what Empty Trash moved into a purge root. */
 const PURGE_TASK = 'fs.purge';
+/** Finishes a restore whose process stopped, or that could not write its row. */
+export const RESTORE_TASK = 'fs.restore';
+/** Counts earlier versions towards the owner their files were moved to. */
+export const REASSIGN_VERSIONS_TASK = 'fs.reassignVersions';
 /**
  * How long a purge waits for the request that queued it to finish moving
  * entries in. The request brings it forward when done; if it died, the purge
@@ -326,16 +364,69 @@ const storageRemovalFailed = (kept: number) =>
         fields: { kept },
     });
 
-const isInvalidRangeError = (err: unknown): boolean => {
-    if (!err || typeof err !== 'object') return false;
-    const e = err as { name?: unknown; Code?: unknown };
-    return e.name === 'InvalidRange' || e.Code === 'InvalidRange';
-};
-
 /** Also recorded as the failure reason on a session refused for it. */
 const UPLOAD_NOT_RECEIVED = 'Upload content was not received';
 const uploadNotReceivedError = (): HttpError =>
     new HttpError(400, UPLOAD_NOT_RECEIVED, { legacyCode: 'bad_request' });
+
+const metadataRecord = (
+    metadata: string | null,
+): Record<string, unknown> | null => {
+    try {
+        const parsed: unknown = JSON.parse(metadata || '{}');
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null;
+    } catch {
+        return null;
+    }
+};
+
+/** A row's metadata, describing other bytes of type `contentType`. */
+const metadataForContent = (
+    metadata: string | null,
+    contentType: string | null,
+): string | null => {
+    const record = metadataRecord(metadata);
+    if (!record) return metadata;
+    const { contentType: _type, checksumSha256: _checksum, ...rest } = record;
+    const updated = { ...rest, ...(contentType ? { contentType } : {}) };
+    return Object.keys(updated).length > 0 ? JSON.stringify(updated) : null;
+};
+
+/** Whether two states of a row come from the same write of its content. */
+const sameContentWrite = (a: FSEntry, b: FSEntry): boolean => {
+    const [ofA, ofB] = [a, b].map(({ metadata }) => metadataRecord(metadata));
+    return (
+        a.size === b.size &&
+        // Set by every write, and by little else.
+        a.accessed === b.accessed &&
+        ofA?.contentType === ofB?.contentType &&
+        ofA?.checksumSha256 === ofB?.checksumSha256
+    );
+};
+
+/** An overwrite whose file has left the path since it was found there. */
+const uploadTargetMoved = ({
+    expectedUid,
+}: Pick<FSEntryCreateInput, 'expectedUid'>): HttpError =>
+    expectedUid === undefined
+        ? new HttpError(409, 'Upload target has moved', {
+              legacyCode: 'conflict',
+          })
+        : unexpectedWriteTarget();
+
+/**
+ * Why an upload meant for one file may not replace what it holds: the upload
+ * itself was not kept as a version, so neither would that be.
+ */
+const unkeptOverwrite = (
+    { expectedUid }: Pick<FSEntryCreateInput, 'expectedUid'>,
+    uploadedVersion: string | undefined,
+): HttpError | null =>
+    expectedUid === undefined || isKeptVersion(uploadedVersion)
+        ? null
+        : versionsUnavailable();
 
 const moveIntoItselfError = (): HttpError =>
     new HttpError(400, 'Cannot move a directory into itself', {
@@ -440,6 +531,36 @@ const heldFromSession = (
     };
 };
 
+/**
+ * An uploaded object about to get its row. `versionId` is what the bucket
+ * called it: the upload, until it is copied onto a `liveKey`, then that copy.
+ */
+type UploadedEntry = {
+    input: FSEntryCreateInput;
+    liveKey?: string;
+    versionId?: string;
+};
+/** An earlier version that is about to be on its file's own key, or is. */
+type RestoredObject = {
+    /** Marks that copy. Also the key of the staged one it is made from. */
+    id: string;
+    key: string;
+    bucket: string;
+    region: string;
+    size: number;
+    contentType: string | null;
+    authorId: number | undefined;
+};
+/** A restored file's row, and the version that is live if it was changed. */
+type DescribedRestore = {
+    row: FSEntry;
+    changed: boolean;
+    versionId?: string;
+};
+/** What a HEAD said about an upload. No size when it failed or gave none. */
+type LandedObject = Pick<ObjectHead, 'size' | 'versionId'>;
+type MovingUpload = UploadedEntry & { liveKey: string };
+
 /** One entry a copy makes: `source` copied into `parent` as `name`. */
 type CopyItem = { source: FSEntry; parent: FSEntry; name: string };
 
@@ -503,6 +624,19 @@ export class FSService extends PuterService {
             run: (payload, { signal }) =>
                 this.#purge((payload as { rootUid: string }).rootUid, signal),
         });
+        if (this.services.fileVersion.enabled) {
+            this.services.backgroundTasks.register(RESTORE_TASK, {
+                run: (payload, ctx) =>
+                    this.#finishRestore(payload as RestoredObject, ctx),
+            });
+            this.services.backgroundTasks.register(REASSIGN_VERSIONS_TASK, {
+                run: (payload, { signal }) =>
+                    this.stores.fileVersion.releaseMoved(
+                        (payload as { ownerId: number }).ownerId,
+                        signal,
+                    ),
+            });
+        }
     }
 
     /**
@@ -851,6 +985,16 @@ export class FSService extends PuterService {
             });
         }
 
+        const { expectedUid } = metadata;
+        if (
+            expectedUid !== undefined &&
+            (typeof expectedUid !== 'string' || !expectedUid)
+        ) {
+            throw new HttpError(400, 'Invalid `expectedUid`', {
+                legacyCode: 'bad_request',
+            });
+        }
+
         const metadataRecord = metadata as unknown as Record<string, unknown>;
         const dedupeName = Boolean(
             metadata.dedupeName ?? metadataRecord.dedupe_name,
@@ -866,6 +1010,7 @@ export class FSService extends PuterService {
             thumbnail: metadata.thumbnail,
             associatedAppId: metadata.associatedAppId,
             overwrite: Boolean(metadata.overwrite),
+            expectedUid,
             dedupeName,
             createMissingParents: Boolean(metadata.createMissingParents),
             immutable: Boolean(metadata.immutable),
@@ -1050,6 +1195,31 @@ export class FSService extends PuterService {
         for (const input of inputs) {
             let normalizedInput = input.normalizedInput;
             let existingEntry = await loadExistingEntry(normalizedInput.path);
+            if (normalizedInput.expectedUid !== undefined) {
+                // Versions have to be on for the account asking and the
+                // file's owner.
+                assertFileLibraryEnabled(
+                    this.config,
+                    'versions',
+                    actingUserId() ?? userId,
+                );
+                if (
+                    !existingEntry ||
+                    existingEntry.uuid !== normalizedInput.expectedUid
+                ) {
+                    throw unexpectedWriteTarget();
+                }
+                assertFileLibraryEnabled(
+                    this.config,
+                    'versions',
+                    existingEntry.userId,
+                );
+                await this.services.fileVersion.assertVersioned(existingEntry, {
+                    toWrite: true,
+                });
+                // It is this file or none, so no other name will do.
+                normalizedInput = { ...normalizedInput, dedupeName: false };
+            }
             if (
                 existingEntry &&
                 holdsFoldedName(existingEntry, normalizedInput.path)
@@ -1184,6 +1354,9 @@ export class FSService extends PuterService {
             thumbnail: normalizedInput.thumbnail,
             associatedAppId: normalizedInput.associatedAppId,
             overwrite: normalizedInput.overwrite,
+            ...(normalizedInput.expectedUid !== undefined
+                ? { expectedUid: normalizedInput.expectedUid }
+                : {}),
             createMissingParents: normalizedInput.createMissingParents,
             immutable: normalizedInput.immutable,
             isPublic: normalizedInput.isPublic,
@@ -1578,6 +1751,41 @@ export class FSService extends PuterService {
         return entry.size ?? 0;
     }
 
+    /**
+     * As above, with the earlier versions that go wherever the entry does, as
+     * `accountId` is or would be charged for them.
+     */
+    async #entryStorageSizeWithVersions(
+        entry: FSEntry,
+        accountId: number,
+    ): Promise<number> {
+        const [size, earlier] = await Promise.all([
+            this.#entryStorageSize(entry),
+            fileLibraryFor(this.config, accountId).versions
+                ? this.stores.fsEntry.getSubtreeEarlierBytes(
+                      entry.userId,
+                      entry.path,
+                  )
+                : 0,
+        ]);
+        return size + earlier;
+    }
+
+    /**
+     * The bytes writing over each of `entries` takes off its owner's usage:
+     * none where what it holds is kept as an earlier version.
+     */
+    async #freedByOverwrites(
+        entries: Array<FSEntry | null | undefined>,
+    ): Promise<number[]> {
+        const keeping = await this.services.fileVersion.keepingReplaced(
+            entries.filter((entry) => !!entry),
+        );
+        return entries.map((entry) =>
+            !entry || keeping.has(entry.uuid) ? 0 : (entry.size ?? 0),
+        );
+    }
+
     #toErrorMessage(error: unknown): string {
         if (error instanceof Error) {
             return error.message;
@@ -1657,7 +1865,7 @@ export class FSService extends PuterService {
         session: PendingUploadSession,
         createInput: FSEntryCreateInput,
         parts: unknown,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
         if (!session.multipartUploadId) {
             throw new HttpError(
                 400,
@@ -1669,7 +1877,7 @@ export class FSService extends PuterService {
         const completeParts = this.#requireEveryPart(session, parts);
 
         try {
-            await this.stores.s3Object.completeMultipartUpload(
+            return await this.stores.s3Object.completeMultipartUpload(
                 {
                     bucket:
                         session.bucket ??
@@ -2023,9 +2231,10 @@ export class FSService extends PuterService {
         input: ServerUploadInput,
         region: string,
         uploadBody: UploadPayload,
-    ): Promise<void> {
+    ): Promise<string | undefined> {
+        let versionId: string | undefined;
         try {
-            await this.stores.s3Object.uploadFromServer(
+            versionId = await this.stores.s3Object.uploadFromServer(
                 { ...input, streamedSize: uploadBody.uploadedSize },
                 region,
             );
@@ -2058,6 +2267,7 @@ export class FSService extends PuterService {
         }
         const overflow = uploadBody.overflowError?.();
         if (overflow) throw overflow;
+        return versionId;
     }
 
     /**
@@ -2388,7 +2598,10 @@ export class FSService extends PuterService {
             number,
             Array<{ incomingSize: number; existingSize: number }>
         >();
-        for (const item of preparedBatch.items) {
+        const freed = await this.#freedByOverwrites(
+            preparedBatch.items.map((item) => item.existingEntry),
+        );
+        for (const [i, item] of preparedBatch.items.entries()) {
             const uploadedItem = uploadedItemMap.get(item.index);
             const owner =
                 owners.get(item.normalizedInput.path) ?? preparedBatch.userId;
@@ -2397,7 +2610,7 @@ export class FSService extends PuterService {
                 incomingSize: uploadedItem
                     ? uploadedItem.uploadedSize
                     : item.normalizedInput.size,
-                existingSize: item.existingEntry?.size ?? 0,
+                existingSize: freed[i]!,
             });
             sizeChangesByOwner.set(owner, sizeChanges);
         }
@@ -2460,7 +2673,7 @@ export class FSService extends PuterService {
         );
         drawKnownLength(uploadBody, declaredSize, storageBudget);
 
-        await this.#uploadContent(
+        const versionId = await this.#uploadContent(
             {
                 bucket: preparedItem.normalizedInput.bucket,
                 objectKey: preparedItem.objectKey,
@@ -2494,6 +2707,7 @@ export class FSService extends PuterService {
             contentHashSha256: uploadBody.finalizeContentHashSha256
                 ? uploadBody.finalizeContentHashSha256()
                 : uploadBody.contentHashSha256,
+            versionId,
         };
     }
 
@@ -2537,6 +2751,7 @@ export class FSService extends PuterService {
                         uploadedItem.objectKey,
                     ),
                     liveKey: item.existingEntry?.uuid,
+                    versionId: uploadedItem.versionId,
                 };
             });
 
@@ -2633,7 +2848,7 @@ export class FSService extends PuterService {
         normalizedInput = resolvedTarget.normalizedInput;
         const existingEntry = resolvedTarget.existingEntry;
 
-        const existingSize = existingEntry?.size ?? 0;
+        const [existingSize] = await this.#freedByOverwrites([existingEntry]);
         const parentPath = pathPosix.dirname(normalizedInput.path);
         const sessionId = uuidv4();
         const expiresInSeconds =
@@ -2649,7 +2864,7 @@ export class FSService extends PuterService {
                     sessionId,
                     path: normalizedInput.path,
                     incomingSize: normalizedInput.size,
-                    existingSize,
+                    existingSize: existingSize!,
                     expiresInSeconds,
                 },
             ],
@@ -2868,12 +3083,15 @@ export class FSService extends PuterService {
         });
 
         const sessionIds = resolvedFileItems.map(() => uuidv4());
+        const freed = await this.#freedByOverwrites(
+            resolvedFileItems.map((item) => item.existingEntry),
+        );
         const claims: UploadReservationClaim[] = resolvedFileItems.map(
             (item, index) => ({
                 sessionId: sessionIds[index] as string,
                 path: item.normalizedInput.path,
                 incomingSize: item.normalizedInput.size,
-                existingSize: item.existingEntry?.size ?? 0,
+                existingSize: freed[index]!,
                 expiresInSeconds:
                     item.request.expiresInSeconds ??
                     DEFAULT_SIGNED_UPLOAD_EXPIRY_SECONDS,
@@ -3361,15 +3579,14 @@ export class FSService extends PuterService {
         };
     }
 
-    // Object size once landed, 'missing' when the store says it isn't there,
-    // null when the check failed or gave no length.
-    async #probeObjectSize(
+    // 'missing' when the store says the object isn't there.
+    async #probeObject(
         bucket: string,
         objectKey: string,
         region: string,
-    ): Promise<number | 'missing' | null> {
+    ): Promise<LandedObject | 'missing'> {
         try {
-            return await this.stores.s3Object.headObjectSize(
+            return await this.stores.s3Object.headObject(
                 bucket,
                 objectKey,
                 region,
@@ -3379,7 +3596,7 @@ export class FSService extends PuterService {
             console.warn(
                 `[fs] object size check failed for ${objectKey}: ${this.#toErrorMessage(error)}`,
             );
-            return null;
+            return { size: null };
         }
     }
 
@@ -3408,10 +3625,10 @@ export class FSService extends PuterService {
         throw uploadNotReceivedError();
     }
 
-    // Probes each item's size into `sizes`; refuses the batch if any object never arrived.
+    // Probes each item into `landed`; refuses the batch if any object never arrived.
     async #probeBatchUploads(
         items: BatchCompletionProbeItem[],
-        sizes: Map<string, number | null>,
+        landed: Map<string, LandedObject>,
     ): Promise<void> {
         if (items.length === 0) return;
         const missing: PendingUploadSession[] = [];
@@ -3427,7 +3644,7 @@ export class FSService extends PuterService {
                     item.session.bucketRegion ??
                     item.finalData.bucketRegion ??
                     this.#resolveBucketRegion();
-                const uploaded = await this.#probeObjectSize(
+                const uploaded = await this.#probeObject(
                     bucket,
                     item.session.objectKey,
                     region,
@@ -3436,7 +3653,7 @@ export class FSService extends PuterService {
                     missing.push(item.session);
                     return;
                 }
-                sizes.set(item.session.sessionId, uploaded);
+                landed.set(item.session.sessionId, uploaded);
             },
         );
         if (missing.length > 0) {
@@ -3444,33 +3661,49 @@ export class FSService extends PuterService {
         }
     }
 
-    /** Puts a staged overwrite in place, the completion having been allowed. */
+    /**
+     * Puts a staged overwrite in place, the completion having been allowed.
+     * Returns the version the entry's key holds then: `uploadedVersion`, unless
+     * the bytes had to move.
+     */
     async #promoteStagedOverwrite(
         session: PendingUploadSession,
         size: number,
         bucket: string,
         region: string,
-    ): Promise<void> {
+        uploadedVersion: string | undefined,
+        input: Pick<FSEntryCreateInput, 'expectedUid'>,
+    ): Promise<string | undefined> {
         const liveKey = session.overwriteTargetUid;
-        if (!liveKey || liveKey === session.objectKey) return;
+        if (!liveKey || liveKey === session.objectKey) return uploadedVersion;
+        const at = { bucket, region, size };
         // The completion was allowed against a path, so that is where the
         // entry has to still be; a move since would put the bytes elsewhere.
         // The upload may spell the entry's name in another case or form.
         const target =
             await this.stores.fsEntry.getEntryByUuidFromPrimary(liveKey);
-        if (!target || !entryNamesMatch(target.path, session.targetPath)) {
-            throw new HttpError(409, 'Upload target has moved', {
-                legacyCode: 'conflict',
-            });
+        const refusal =
+            !target || !entryNamesMatch(target.path, session.targetPath)
+                ? uploadTargetMoved(input)
+                : unkeptOverwrite(input, uploadedVersion);
+        if (refusal) {
+            if (input.expectedUid !== undefined) {
+                await this.#deleteVersion(
+                    session.objectKey,
+                    uploadedVersion,
+                    at,
+                );
+            }
+            throw refusal;
         }
-        const at = { bucket, region, size };
-        await this.#copyObjectOntoKey(
+        const versionId = await this.#copyObjectOntoKey(
             session.objectKey,
             liveKey,
             at,
             session.contentType,
         );
         await this.#deleteMovedSource(session.objectKey, at);
+        return versionId;
     }
 
     /** The staged overwrites among `items`, by the live key each moved onto. */
@@ -3480,12 +3713,14 @@ export class FSService extends PuterService {
             size: number;
             bucket: string;
             region: string;
+            versionId?: string;
         }>,
     ): Array<{
         liveKey: string;
         bucket: string;
         region: string;
         size: number;
+        versionId?: string;
     }> {
         return items.flatMap(({ session, ...location }) => {
             const liveKey = session.overwriteTargetUid;
@@ -3500,24 +3735,31 @@ export class FSService extends PuterService {
         toKey: string,
         at: { bucket: string; region: string; size: number },
         contentType?: string | null,
-    ): Promise<void> {
+        {
+            metadata,
+            partsAtOnce,
+        }: { metadata?: Record<string, string>; partsAtOnce?: number } = {},
+    ): Promise<string | undefined> {
         if (contentType) assertStorableContentType(contentType);
-        await this.stores.s3Object.copyObjectOfAnySize(
+        const versionId = await this.stores.s3Object.copyObjectOfAnySize(
             {
                 sourceBucket: at.bucket,
                 sourceKey: fromKey,
                 destinationBucket: at.bucket,
                 destinationKey: toKey,
                 ...(contentType ? { contentType } : {}),
+                ...(metadata ? { metadata } : {}),
                 metadataDirective: 'REPLACE',
             },
             at.region,
             at.size,
+            { partsAtOnce },
         );
         setTimeout(
             () => this.#checkSize(toKey, at),
             SIZE_CHECK_DELAY_MS,
         ).unref();
+        return versionId;
     }
 
     /**
@@ -3532,19 +3774,24 @@ export class FSService extends PuterService {
         try {
             const [row, stored] = await Promise.all([
                 this.stores.fsEntry.getEntryByUuidFromPrimary(key),
-                this.#probeObjectSize(at.bucket, key, at.region),
+                this.#probeObject(at.bucket, key, at.region),
             ]);
             const s3 = this.stores.s3Object;
             if (
                 !row ||
-                typeof stored !== 'number' ||
-                row.size === stored ||
+                stored === 'missing' ||
+                stored.size === null ||
+                row.size === stored.size ||
                 s3.resolveBucket(row.bucket) !== at.bucket ||
                 s3.resolveRegion(row.bucketRegion) !== at.region
             ) {
                 return;
             }
-            await this.stores.fsEntry.setSizeIfUnchanged(key, row.size, stored);
+            await this.stores.fsEntry.setSizeIfUnchanged(
+                key,
+                row.size,
+                stored.size,
+            );
         } catch (error) {
             console.warn('[fs] size check failed', error);
         }
@@ -3568,18 +3815,29 @@ export class FSService extends PuterService {
      * entry has left the path, and then replaces only that row. A new file
      * whose path another writer took first copies onto that writer's key.
      */
-    async #createUploadedEntries(
-        items: Array<{ input: FSEntryCreateInput; liveKey?: string }>,
-    ): Promise<FSEntry[]> {
-        const overwrites = items.flatMap(({ input, liveKey }) =>
-            liveKey ? [{ input, liveKey }] : [],
+    async #createUploadedEntries(items: UploadedEntry[]): Promise<FSEntry[]> {
+        const uploads = items.map((item) => ({ ...item }));
+        const entries = await this.#placeUploads(uploads);
+        await this.services.fileVersion.noteWritten(
+            entries.map((entry, i) => ({
+                entry,
+                versionId: uploads[i]?.versionId,
+                replaces: Boolean(uploads[i]?.liveKey),
+            })),
+        );
+        return entries;
+    }
+
+    async #placeUploads(uploads: UploadedEntry[]): Promise<FSEntry[]> {
+        const overwrites = uploads.filter((upload): upload is MovingUpload =>
+            Boolean(upload.liveKey),
         );
         const entries = await this.#writeAfterCopies(
             overwrites,
             { checkTarget: true },
             () =>
                 this.stores.fsEntry.batchCreateEntries(
-                    items.map(({ input, liveKey }) =>
+                    uploads.map(({ input, liveKey }) =>
                         liveKey
                             ? { ...input, uuid: liveKey, replaceOnly: true }
                             : input,
@@ -3588,18 +3846,47 @@ export class FSService extends PuterService {
                 ),
         );
 
-        const raced = items.flatMap(({ input, liveKey }, index) => {
+        const raced = uploads.flatMap((upload, index) => {
             const winner = entries[index];
-            if (liveKey || !winner || winner.uuid === input.uuid) return [];
-            return [{ input, index, liveKey: winner.uuid, winner }];
+            if (
+                upload.liveKey ||
+                !winner ||
+                winner.uuid === upload.input.uuid
+            ) {
+                return [];
+            }
+            return [{ upload, index, winner }];
         });
         if (raced.length === 0) return entries;
+        const written = uploads.flatMap(({ liveKey, versionId }, i) =>
+            liveKey ? [{ entry: entries[i]!, versionId, replaces: true }] : [],
+        );
+        try {
+            await this.#copyOntoWinners(raced, entries);
+        } catch (error) {
+            // These overwrites are done all the same.
+            await this.services.fileVersion.noteWritten(written);
+            throw error;
+        }
+        return entries;
+    }
+
+    /** Puts each upload in the place of the entry that took its path first. */
+    async #copyOntoWinners(
+        lost: { upload: UploadedEntry; index: number; winner: FSEntry }[],
+        entries: FSEntry[],
+    ): Promise<void> {
+        const raced = lost.map(({ upload, index, winner }) => ({
+            move: Object.assign(upload, { liveKey: winner.uuid }),
+            index,
+            winner,
+        }));
         // The copy lands in this upload's bucket, and the row follows it there;
         // a winner's bytes in another bucket would be left behind uncounted.
         const s3 = this.stores.s3Object;
         if (
-            raced.some(({ input, winner }) => {
-                const ours = this.#objectLocationOf(input);
+            raced.some(({ move, winner }) => {
+                const ours = this.#objectLocationOf(move.input);
                 return (
                     ours.bucket !== s3.resolveBucket(winner.bucket) ||
                     ours.region !== s3.resolveRegion(winner.bucketRegion)
@@ -3610,11 +3897,11 @@ export class FSService extends PuterService {
         }
 
         const adopted = await this.#writeAfterCopies(
-            raced,
+            raced.map(({ move }) => move),
             { checkTarget: false },
             () =>
                 this.stores.fsEntry.batchCreateEntries(
-                    raced.map(({ input, liveKey }) => ({
+                    raced.map(({ move: { input, liveKey } }) => ({
                         ...input,
                         uuid: liveKey,
                         replaceOnly: true,
@@ -3622,29 +3909,45 @@ export class FSService extends PuterService {
                     true,
                 ),
         );
-        raced.forEach(({ index }, i) => {
+        for (const [i, { index }] of raced.entries()) {
             entries[index] = adopted[i]!;
-        });
-        return entries;
+        }
     }
 
     /**
      * Copies each upload onto its `liveKey`, then runs `write` while the
      * uploads' own keys are deleted. With `checkTarget`, the entry holding a
      * key must still be at the upload's path. If a copy or `write` fails, the
-     * bytes already on a live key are recorded and the error is thrown.
+     * bytes already on a live key are recorded and the error is thrown. Each
+     * move's `versionId` becomes its copy's.
      */
     async #writeAfterCopies<T>(
-        moves: Array<{ input: FSEntryCreateInput; liveKey: string }>,
+        moves: MovingUpload[],
         { checkTarget }: { checkTarget: boolean },
         write: () => Promise<T>,
     ): Promise<T> {
         const copies = await runWithConcurrencyLimitSettled(
             moves,
             8,
-            async ({ input, liveKey }) => {
-                if (checkTarget) await this.#assertStillAtPath(liveKey, input);
-                await this.#copyObjectOntoKey(
+            async (move) => {
+                const { input, liveKey } = move;
+                if (checkTarget) {
+                    try {
+                        await this.#assertStillAtPath(liveKey, input);
+                        const refusal = unkeptOverwrite(input, move.versionId);
+                        if (refusal) throw refusal;
+                    } catch (error) {
+                        if (input.expectedUid !== undefined) {
+                            await this.#deleteVersion(
+                                input.uuid,
+                                move.versionId,
+                                this.#objectLocationOf(input),
+                            );
+                        }
+                        throw error;
+                    }
+                }
+                move.versionId = await this.#copyObjectOntoKey(
                     input.uuid,
                     liveKey,
                     this.#objectLocationOf(input),
@@ -3674,21 +3977,24 @@ export class FSService extends PuterService {
 
     /**
      * A cached row at the path is enough to go on: one that has moved since is
-     * refused by the replace itself. Anything else is confirmed on the
-     * primary.
+     * refused by the replace itself. Anything else, and any write meant for one
+     * file, is confirmed on the primary.
      */
     async #assertStillAtPath(
         uuid: string,
-        input: FSEntryCreateInput,
+        input: Pick<FSEntryCreateInput, 'path' | 'expectedUid'>,
     ): Promise<void> {
         const atPath = (entry: FSEntry | null) =>
             entry !== null && entryNamesMatch(entry.path, input.path);
-        if (atPath(await this.stores.fsEntry.getEntryByUuid(uuid))) return;
+        if (
+            input.expectedUid === undefined &&
+            atPath(await this.stores.fsEntry.getEntryByUuid(uuid))
+        ) {
+            return;
+        }
         if (atPath(await this.stores.fsEntry.getEntryByUuidFromPrimary(uuid)))
             return;
-        throw new HttpError(409, 'Upload target has moved', {
-            legacyCode: 'conflict',
-        });
+        throw uploadTargetMoved(input);
     }
 
     #objectLocationOf(input: FSEntryCreateInput): {
@@ -3710,17 +4016,28 @@ export class FSService extends PuterService {
      */
     async #recordMovedBytes(
         moved: Array<
-            | { input: FSEntryCreateInput; liveKey: string }
-            | { liveKey: string; bucket: string; region: string; size: number }
+            | MovingUpload
+            | {
+                  liveKey: string;
+                  bucket: string;
+                  region: string;
+                  size: number;
+                  versionId?: string;
+              }
         >,
     ): Promise<void> {
+        const kept: WrittenVersion[] = [];
         await Promise.all(
             moved.map(async (item) => {
-                const { liveKey } = item;
+                const { liveKey, versionId } = item;
                 const { bucket, region, size } =
                     'input' in item ? this.#objectLocationOf(item.input) : item;
                 try {
-                    await this.stores.fsEntry.updateEntry(liveKey, { size });
+                    const entry = await this.stores.fsEntry.updateEntry(
+                        liveKey,
+                        { size },
+                    );
+                    kept.push({ entry, versionId, replaces: true, size });
                 } catch (error) {
                     if (
                         !(error instanceof HttpError) ||
@@ -3736,6 +4053,24 @@ export class FSService extends PuterService {
                 }
             }),
         );
+        await this.services.fileVersion.noteWritten(kept);
+    }
+
+    /**
+     * The version a completed session left on its entry's key. None when the
+     * path was taken meanwhile and the entry is the other writer's.
+     */
+    #completedVersion(
+        session: PendingUploadSession,
+        entry: FSEntry,
+        versionId: string | undefined,
+    ): WrittenVersion {
+        const key = session.overwriteTargetUid ?? session.objectKey;
+        return {
+            entry,
+            versionId: entry.uuid === key ? versionId : undefined,
+            replaces: Boolean(session.overwriteTargetUid),
+        };
     }
 
     async completeUrlWrite(
@@ -3769,13 +4104,14 @@ export class FSService extends PuterService {
         createInput.thumbnail = null;
 
         try {
-            if (session.uploadMode === 'multipart') {
-                await this.#completeMultipartObject(
-                    session,
-                    createInput,
-                    completeWriteRequest.parts,
-                );
-            }
+            const completedVersion =
+                session.uploadMode === 'multipart'
+                    ? await this.#completeMultipartObject(
+                          session,
+                          createInput,
+                          completeWriteRequest.parts,
+                      )
+                    : undefined;
 
             // The size recorded so far is the client-declared value from the
             // start-write request. The presigned URL binds that size as
@@ -3789,7 +4125,7 @@ export class FSService extends PuterService {
                 session.bucketRegion ??
                 createInput.bucketRegion ??
                 this.#resolveBucketRegion();
-            const uploaded = await this.#probeObjectSize(
+            const uploaded = await this.#probeObject(
                 reconcileBucket,
                 session.objectKey,
                 reconcileRegion,
@@ -3798,15 +4134,15 @@ export class FSService extends PuterService {
                 this.#logUnreceivedUploads([session]);
                 throw uploadNotReceivedError();
             }
-            await this.#promoteStagedOverwrite(
+            const versionId = await this.#promoteStagedOverwrite(
                 session,
-                typeof uploaded === 'number' && uploaded >= 0
-                    ? uploaded
-                    : session.size,
+                uploaded.size ?? session.size,
                 reconcileBucket,
                 reconcileRegion,
+                completedVersion ?? uploaded.versionId,
+                createInput,
             );
-            if (typeof uploaded === 'number' && uploaded >= 0) {
+            if (uploaded.size !== null) {
                 // Record the true size only — do not re-assert the quota
                 // here. The bytes are already in the object store, so a
                 // completion-time reject can't reclaim them; it only
@@ -3815,7 +4151,7 @@ export class FSService extends PuterService {
                 // session) and deletes within-quota uploads. Over-declaration
                 // is closed at signing time now, so what's left is the
                 // bounded check-then-act window the start-check already has.
-                createInput.size = uploaded;
+                createInput.size = uploaded.size;
             }
 
             let fsEntry: FSEntry;
@@ -3832,12 +4168,18 @@ export class FSService extends PuterService {
                             size: createInput.size,
                             bucket: reconcileBucket,
                             region: reconcileRegion,
+                            versionId,
                         },
                     ]),
                 );
                 throw error;
             }
-            await this.#settleSessionUploadReservations([session]);
+            await Promise.all([
+                this.#settleSessionUploadReservations([session]),
+                this.services.fileVersion.noteWritten([
+                    this.#completedVersion(session, fsEntry, versionId),
+                ]),
+            ]);
             this.#emitFsEvent(
                 session.overwriteTargetUid ? 'fs.write.file' : 'fs.create.file',
                 fsEntry,
@@ -3933,13 +4275,13 @@ export class FSService extends PuterService {
             await this.#refuseExpiredSessions(expiredSessions);
         }
 
-        const uploadedSizes = new Map<string, number | null>();
+        const landed = new Map<string, LandedObject>();
         const singleItems = completionItems.filter(
             (item) => item.session.uploadMode !== 'multipart',
         );
         // Probe the single-mode items before any multipart completion runs —
         // a multipart completion can't be undone if a sibling is refused.
-        await this.#probeBatchUploads(singleItems, uploadedSizes);
+        await this.#probeBatchUploads(singleItems, landed);
 
         const multipartItems = completionItems.filter(
             (item) => item.session.uploadMode === 'multipart',
@@ -3947,14 +4289,16 @@ export class FSService extends PuterService {
         // Part lists, and the types an overwrite stores, are checked before any
         // completion for the same reason.
         const checks = await Promise.allSettled(
-            completionItems.map(async ({ session, request }) => {
-                if (session.uploadMode === 'multipart') {
-                    this.#requireEveryPart(session, request.parts);
-                }
-                if (session.overwriteTargetUid) {
-                    assertStorableContentType(session.contentType);
-                }
-            }),
+            completionItems.map(
+                async ({ session, request }): Promise<undefined> => {
+                    if (session.uploadMode === 'multipart') {
+                        this.#requireEveryPart(session, request.parts);
+                    }
+                    if (session.overwriteTargetUid) {
+                        assertStorableContentType(session.contentType);
+                    }
+                },
+            ),
         );
         const allValid = checks.every((check) => check.status === 'fulfilled');
         const attempted = allValid ? multipartItems : completionItems;
@@ -4001,7 +4345,18 @@ export class FSService extends PuterService {
         }
 
         // Also records the multipart sizes.
-        await this.#probeBatchUploads(multipartItems, uploadedSizes);
+        await this.#probeBatchUploads(multipartItems, landed);
+        const completedVersions = new Map(
+            multipartItems.map((item, index) => {
+                const completion = outcomes[index];
+                return [
+                    item.session.sessionId,
+                    completion?.status === 'fulfilled'
+                        ? completion.value
+                        : undefined,
+                ];
+            }),
+        );
 
         // Record the true sizes only — do not re-assert the quota here. See
         // completeUrlWrite: the bytes are already in the object store so a
@@ -4011,13 +4366,14 @@ export class FSService extends PuterService {
         // accurate so the next signed-write start-check blocks an
         // over-quota user.
         for (const item of completionItems) {
-            const uploaded = uploadedSizes.get(item.session.sessionId);
-            if (typeof uploaded !== 'number' || uploaded < 0) continue;
-            item.finalData.size = uploaded;
+            const uploadedSize = landed.get(item.session.sessionId)?.size;
+            if (typeof uploadedSize !== 'number') continue;
+            item.finalData.size = uploadedSize;
         }
 
         const promotions = completionItems.map((item) => ({
             session: item.session,
+            expectedUid: item.finalData.expectedUid,
             size: item.finalData.size ?? item.session.size,
             bucket:
                 item.session.bucket ??
@@ -4027,6 +4383,9 @@ export class FSService extends PuterService {
                 item.session.bucketRegion ??
                 item.finalData.bucketRegion ??
                 this.#resolveBucketRegion(),
+            versionId:
+                completedVersions.get(item.session.sessionId) ??
+                landed.get(item.session.sessionId)?.versionId,
         }));
         // Each staged overwrite goes onto its live key before any row moves.
         // A failure here leaves the sessions as any other one does, rather
@@ -4035,8 +4394,16 @@ export class FSService extends PuterService {
             const promoted = await runWithConcurrencyLimitSettled(
                 promotions,
                 BATCH_OBJECT_REQUEST_CONCURRENCY,
-                ({ session, size, bucket, region }) =>
-                    this.#promoteStagedOverwrite(session, size, bucket, region),
+                async (item) => {
+                    item.versionId = await this.#promoteStagedOverwrite(
+                        item.session,
+                        item.size,
+                        item.bucket,
+                        item.region,
+                        item.versionId,
+                        item,
+                    );
+                },
             );
             const refused = promoted.find(
                 (result) => result.status === 'rejected',
@@ -4097,9 +4464,19 @@ export class FSService extends PuterService {
             }
             throw error;
         }
-        await this.#settleSessionUploadReservations(
-            completionItems.map((item) => item.session),
-        );
+        await Promise.all([
+            this.#settleSessionUploadReservations(
+                completionItems.map((item) => item.session),
+            ),
+            this.services.fileVersion.noteWritten(
+                promotions.flatMap(({ session, versionId }, index) => {
+                    const entry = completedEntries[index];
+                    return entry
+                        ? [this.#completedVersion(session, entry, versionId)]
+                        : [];
+                }),
+            ),
+        ]);
 
         const responseByIndex = new Map<number, CompleteWriteResponse>();
         for (let index = 0; index < completionItems.length; index++) {
@@ -4272,7 +4649,7 @@ export class FSService extends PuterService {
             writeRequest.thumbnailData ?? normalizedInput.thumbnail ?? null;
         normalizedInput.thumbnail = null;
 
-        const existingSize = existingEntry?.size ?? 0;
+        const [existingSize] = await this.#freedByOverwrites([existingEntry]);
         const ownerAllowanceMax = this.#allowanceOverrideFor(
             storageOwner,
             userId,
@@ -4303,7 +4680,7 @@ export class FSService extends PuterService {
         let fsEntry: FSEntry | undefined;
         let rowsMayExist = false;
         try {
-            await this.#uploadContent(
+            const versionId = await this.#uploadContent(
                 {
                     bucket: normalizedInput.bucket,
                     objectKey,
@@ -4347,7 +4724,7 @@ export class FSService extends PuterService {
             const createInput = this.#toCreateInput(normalizedInput, objectKey);
             rowsMayExist = true;
             [fsEntry] = await this.#createUploadedEntries([
-                { input: createInput, liveKey: existingEntry?.uuid },
+                { input: createInput, liveKey: existingEntry?.uuid, versionId },
             ]);
             if (!fsEntry) {
                 throw new Error('Failed to create entry');
@@ -4377,6 +4754,330 @@ export class FSService extends PuterService {
             requestedThumbnail,
             contentHashSha256,
         };
+    }
+
+    /**
+     * Overwrites a file with an earlier version of itself. All but the
+     * thumbnail is kept as it is.
+     */
+    async restoreVersion(
+        userId: number,
+        { uuid, path }: FSEntry,
+        version: {
+            versionId: string;
+            size: number;
+            contentType: string | null;
+        },
+        storageAllowanceMax?: number,
+    ): Promise<FSEntry> {
+        const entry = await this.stores.fsEntry.getEntryByUuidFromPrimary(uuid);
+        if (!entry || !entryNamesMatch(entry.path, path)) {
+            throw writeTargetChanged();
+        }
+        const s3 = this.stores.s3Object;
+        const at = {
+            bucket: s3.resolveBucket(entry.bucket),
+            region: s3.resolveRegion(entry.bucketRegion),
+            size: version.size,
+        };
+        // Some stores refuse to copy an object onto its own key.
+        const stagingKey = uuidv4();
+        const reserved = await this.#reserveUploadStorage(
+            userId,
+            [
+                {
+                    sessionId: stagingKey,
+                    path: entry.path,
+                    incomingSize: version.size,
+                    // What it replaces is kept.
+                    existingSize: 0,
+                    expiresInSeconds: RESTORE_RESERVATION_SECONDS,
+                },
+            ],
+            storageAllowanceMax,
+        );
+        const restored: RestoredObject = {
+            ...at,
+            id: stagingKey,
+            key: uuid,
+            contentType: version.contentType,
+            authorId: actingUserId(),
+        };
+        let staged: string | undefined;
+        let live = false;
+        let cleared: Promise<boolean> | undefined;
+        try {
+            // Before anything is stored, so nothing is left behind if this
+            // process stops.
+            await this.services.backgroundTasks.invoke(
+                RESTORE_TASK,
+                restored.id,
+                restored,
+                {
+                    delayMs: Math.ceil(
+                        RESTORE_TASK_DELAY_MS +
+                            RESTORE_TASK_DELAY_MS_PER_BYTE * at.size,
+                    ),
+                },
+            );
+            staged = await s3.copyObjectOfAnySize(
+                {
+                    sourceBucket: at.bucket,
+                    sourceKey: uuid,
+                    sourceVersionId: version.versionId,
+                    destinationBucket: at.bucket,
+                    destinationKey: stagingKey,
+                    ...(version.contentType
+                        ? { contentType: version.contentType }
+                        : {}),
+                },
+                at.region,
+                at.size,
+                { partsAtOnce: RESTORE_PARTS_AT_ONCE },
+            );
+            // The bucket has stopped keeping versions: the bytes the file has
+            // now would be lost.
+            if (!isKeptVersion(staged)) throw versionsUnavailable();
+            const current =
+                await this.stores.fsEntry.getEntryByUuidFromPrimary(uuid);
+            if (!current || !entryNamesMatch(current.path, path)) {
+                throw writeTargetChanged();
+            }
+            const versionId = await this.#copyObjectOntoKey(
+                stagingKey,
+                uuid,
+                at,
+                version.contentType,
+                {
+                    metadata: { [RESTORE_MARK]: restored.id },
+                    partsAtOnce: RESTORE_PARTS_AT_ONCE,
+                },
+            );
+            live = true;
+            cleared = this.#deleteVersion(stagingKey, staged, at);
+            return await this.#recordRestored(
+                entry,
+                restored,
+                versionId,
+                cleared,
+            );
+        } finally {
+            await Promise.all([
+                cleared ?? this.#deleteVersion(stagingKey, staged, at),
+                live
+                    ? this.#settleUploadReservations(reserved)
+                    : this.#releaseUploadReservations(reserved),
+            ]);
+        }
+    }
+
+    /**
+     * The rest of a restore, its bytes being live. Should the row not be
+     * writable now, it is made to describe them a little later. `cleared` says
+     * whether the staged copy is gone.
+     */
+    async #recordRestored(
+        entry: FSEntry,
+        restored: RestoredObject,
+        versionId: string | undefined,
+        cleared: Promise<boolean>,
+    ): Promise<FSEntry> {
+        const noted = this.services.fileVersion.noteWritten([
+            { entry, versionId, replaces: true, size: restored.size },
+        ]);
+        let described: DescribedRestore | null;
+        try {
+            described = await this.#describeRestored(restored);
+        } catch (error) {
+            this.#checkRestoredLater(restored, cleared);
+            throw error;
+        } finally {
+            await noted;
+        }
+        if (!described) {
+            throw new HttpError(404, 'File was deleted', {
+                legacyCode: 'subject_does_not_exist',
+            });
+        }
+        const { row, changed } = described;
+        // A row not written for this restore says nothing about its bytes.
+        this.#checkRestoredLater(restored, cleared, changed ? row : undefined);
+        if (changed) this.#emitFsEvent('fs.write.file', row);
+        return row;
+    }
+
+    /**
+     * Makes the row of a restored file describe what was restored, wherever the
+     * file is by now, for as long as its key holds that: whatever replaces it
+     * describes itself. A row still as `written` is left alone. Null, with what
+     * was restored gone again, if the file was deleted.
+     */
+    async #describeRestored(
+        restored: RestoredObject,
+        written?: FSEntry,
+    ): Promise<DescribedRestore | null> {
+        const { fsEntry } = this.stores;
+        for (let attempt = 1; ; attempt++) {
+            try {
+                // Before looking at the object: if something replaces it after
+                // that, its row changes too, and the update below misses.
+                const row = await fsEntry.getEntryByUuidFromPrimary(
+                    restored.key,
+                );
+                if (row && written && sameContentWrite(row, written)) {
+                    return { row, changed: false };
+                }
+                const live = await this.#liveRestored(row, restored);
+                if (!row) {
+                    if (live) {
+                        await this.#deleteVersion(
+                            restored.key,
+                            live.versionId,
+                            restored,
+                        );
+                    }
+                    return null;
+                }
+                if (!live) return { row, changed: false };
+                const updated = await fsEntry.replaceContentIfUnchanged(row, {
+                    size: restored.size,
+                    metadata: metadataForContent(
+                        row.metadata,
+                        restored.contentType,
+                    ),
+                });
+                if (updated) {
+                    return {
+                        row: updated,
+                        changed: true,
+                        versionId: live.versionId,
+                    };
+                }
+                throw writeTargetChanged();
+            } catch (error) {
+                if (attempt === RESTORE_ROW_ATTEMPTS) throw error;
+                await delay(RESTORE_ROW_RETRY_MS * attempt);
+            }
+        }
+    }
+
+    /** What was restored, while it is what the file's key holds. */
+    async #liveRestored(
+        row: FSEntry | null,
+        { id, key, bucket, region }: RestoredObject,
+    ): Promise<ObjectHead | null> {
+        const s3 = this.stores.s3Object;
+        if (
+            row &&
+            (s3.resolveBucket(row.bucket) !== bucket ||
+                s3.resolveRegion(row.bucketRegion) !== region)
+        ) {
+            return null;
+        }
+        try {
+            const live = await s3.headObject(bucket, key, region);
+            return live.metadata[RESTORE_MARK] === id ? live : null;
+        } catch (error) {
+            if (isMissingObjectError(error)) return null;
+            throw error;
+        }
+    }
+
+    /**
+     * An overwrite whose bytes the restore replaced may write its row after the
+     * restore did. Looked at once that has settled, as sizes are. With the
+     * staged copy gone too, nothing is left for the restore's task.
+     */
+    #checkRestoredLater(
+        restored: RestoredObject,
+        cleared: Promise<boolean>,
+        written?: FSEntry,
+    ): void {
+        setTimeout(async () => {
+            try {
+                const described = await this.#describeRestored(
+                    restored,
+                    written,
+                );
+                if (described?.changed) {
+                    this.#emitFsEvent('fs.write.file', described.row);
+                }
+                if (
+                    (await cleared) ||
+                    (await this.#deleteVersion(
+                        restored.id,
+                        undefined,
+                        restored,
+                    ))
+                ) {
+                    await this.services.backgroundTasks.cancel(
+                        RESTORE_TASK,
+                        restored.id,
+                    );
+                }
+            } catch (error) {
+                console.warn('[fs] restore left to its task', error);
+            }
+        }, SIZE_CHECK_DELAY_MS).unref();
+    }
+
+    /**
+     * A restore that never got as far as cancelling its task. How far it got
+     * isn't known, so all that follows its copy is done, maybe again. Failing
+     * keeps the task until the staged copy is gone.
+     */
+    async #finishRestore(
+        restored: RestoredObject,
+        { state, saveState }: JobRunContext,
+    ): Promise<void> {
+        const recorded = state === RESTORE_RECORDED;
+        if (!recorded) {
+            const described = await this.#describeRestored(restored);
+            if (described?.changed) {
+                const { row, versionId } = described;
+                await this.services.fileVersion.noteWritten(
+                    [{ entry: row, versionId, replaces: true }],
+                    restored.authorId,
+                );
+                this.#emitFsEvent('fs.write.file', row);
+            }
+        }
+        if (await this.#deleteVersion(restored.id, undefined, restored)) return;
+        if (!recorded) await saveState(RESTORE_RECORDED);
+        throw new Error('The staged copy of a restore could not be deleted');
+    }
+
+    /**
+     * Deletes what a refused upload or a restore stored under `key`, by
+     * version, so nothing of it is kept. False if some of it may still be
+     * there; never throws.
+     */
+    async #deleteVersion(
+        key: string,
+        versionId: string | undefined,
+        { bucket, region }: { bucket: string; region: string },
+    ): Promise<boolean> {
+        const s3 = this.stores.s3Object;
+        try {
+            // A copy that failed may be there all the same.
+            const versionIds = versionId
+                ? [versionId]
+                : (
+                      await s3.listObjectVersions(
+                          { bucket, objectKey: key },
+                          region,
+                      )
+                  ).versions.map((version) => version.versionId);
+            await Promise.all(
+                versionIds.map((id) =>
+                    s3.deleteObject(bucket, key, region, id),
+                ),
+            );
+            return true;
+        } catch (error) {
+            console.warn('[fs] stored version left behind', error);
+            return false;
+        }
     }
 
     async batchWrites(
@@ -4487,7 +5188,7 @@ export class FSService extends PuterService {
 
     async getUsersStorageAllowance(
         userId: string | number,
-    ): Promise<{ curr: number; max: number }> {
+    ): Promise<{ curr: number; max: number; versions?: number }> {
         const numericUserId =
             typeof userId === 'string' ? Number(userId) : userId;
         if (Number.isNaN(numericUserId)) {
@@ -4527,7 +5228,7 @@ export class FSService extends PuterService {
             sortBy?: 'name' | 'modified' | 'type' | 'size' | null;
             sortOrder?: 'asc' | 'desc' | null;
         } = {},
-    ): Promise<{ entries: FSEntry[]; cursor?: string }> {
+    ): Promise<FSEntryPage> {
         const page = await this.stores.fsEntry.listChildrenPage(
             parentUid,
             options,
@@ -4571,7 +5272,7 @@ export class FSService extends PuterService {
             sortBy?: 'name' | 'modified' | 'type' | 'size' | null;
             sortOrder?: 'asc' | 'desc' | null;
         },
-    ): Promise<{ entries: FSEntry[]; cursor?: string }> {
+    ): Promise<FSEntryPage> {
         const page = await this.stores.fsEntry.listDescendantsPage(
             userId,
             path,
@@ -4687,7 +5388,7 @@ export class FSService extends PuterService {
         // instead. (A real file whose object is genuinely missing keeps a
         // non-null bucket, so it still falls through to the ghost path below.)
         if (hasNoBackingS3Object(entry)) {
-            if (options.announce) this.#announceRead(entry);
+            if (options.announce) this.announceRead(entry);
             return {
                 body: Readable.from([]),
                 contentLength: 0,
@@ -4710,7 +5411,7 @@ export class FSService extends PuterService {
                 },
                 this.stores.s3Object.resolveRegion(entry.bucketRegion),
             );
-            if (options.announce) this.#announceRead(entry);
+            if (options.announce) this.announceRead(entry);
             return content;
         } catch (err) {
             if (isMissingObjectError(err)) {
@@ -4735,7 +5436,8 @@ export class FSService extends PuterService {
         }
     }
 
-    #announceRead(entry: FSEntry): void {
+    /** Says someone was served the file's content. */
+    announceRead(entry: FSEntry): void {
         this.#announce('fs.read.file', { node: entry, entry, uid: entry.uuid });
     }
 
@@ -5008,11 +5710,20 @@ export class FSService extends PuterService {
             throw foldedNameConflict(name);
         }
         if (existing) {
-            return this.stores.fsEntry.touchEntryTimestamps(existing.uuid, {
-                setAccessed: input.setAccessed,
-                setModified: input.setModified,
-                setCreated: input.setCreated,
-            });
+            const touched = await this.stores.fsEntry.touchEntryTimestamps(
+                existing.uuid,
+                {
+                    setAccessed: input.setAccessed,
+                    setModified: input.setModified,
+                    setCreated: input.setCreated,
+                },
+            );
+            if (input.setModified) {
+                this.services.fileSearch?.noteChanged(touched.userId, [
+                    touched,
+                ]);
+            }
+            return touched;
         }
         const created = await this.stores.fsEntry.createNonFileEntry({
             parent,
@@ -5699,7 +6410,7 @@ export class FSService extends PuterService {
             await this.stores.fsEntry.deleteEntries(removable);
             if (survivors) this.#emitRemoveEvents(removable, survivors);
         };
-        await this.#walkSubtree(
+        await this.walkSubtree(
             root,
             async (page) => {
                 await removeEntries(page.filter((entry) => !entry.isDir));
@@ -5770,7 +6481,7 @@ export class FSService extends PuterService {
             entry.subdomains.length > 0 || entry.workers.length > 0;
         if (hosts(root)) return true;
         try {
-            await this.#walkSubtree(
+            await this.walkSubtree(
                 root,
                 async (page) => {
                     if (page.some(hosts)) throw new RemovalStopped();
@@ -5792,7 +6503,7 @@ export class FSService extends PuterService {
      * directories to descend into; `leave` gets each such batch once everything
      * under it has been visited.
      */
-    async #walkSubtree(
+    async walkSubtree(
         root: FSEntry,
         visit: (page: FSEntry[]) => Promise<FSEntry[]>,
         leave: (dirs: FSEntry[]) => Promise<void>,
@@ -5932,12 +6643,27 @@ export class FSService extends PuterService {
     }
 
     /**
-     * Delete the thumbnails of entries removed without `fs.remove.node`, which
-     * is what deletes them otherwise. Returns the uuids whose thumbnail may
-     * still be stored.
+     * Delete the thumbnails, and whatever else was derived from them, of
+     * entries removed without `fs.remove.node`, which is what deletes them
+     * otherwise. Returns the uuids that may still have something stored.
      */
     async #discardThumbnails(entries: FSEntry[]): Promise<Set<string>> {
         const failed = new Set<string>();
+        const files = entries.filter((entry) => !entry.isDir);
+        if (
+            files.length > 0 &&
+            this.clients.event.hasListeners('fs.purge.files')
+        ) {
+            const meta: EventMetadata = {};
+            await this.clients.event.emitAndWaitConcurrently(
+                'fs.purge.files',
+                { entries: files },
+                meta,
+            );
+            if (meta.listener_failed) {
+                for (const { uuid } of files) failed.add(uuid);
+            }
+        }
         const withThumbnails = entries.filter(
             (entry) => !entry.isDir && entry.thumbnail,
         );
@@ -6066,11 +6792,9 @@ export class FSService extends PuterService {
             options.ancestors ??
             ((entry: FSEntry) => fsEntry.getAncestorChain(entry.path));
         const actor = Context.get('actor') as Actor | undefined;
-        // Puter filing into the account is nobody's own write, but still
-        // carries the chain depth of whatever caused it.
-        const actingUserId = Context.get('platformWrite')
-            ? undefined
-            : actor?.user?.id;
+        // Puter filing into the account still carries the chain depth of
+        // whatever caused it.
+        const writerId = actingUserId();
         const handlerDepth = handlerDepthOf(actor);
         const viaWorker = viaWorkerOf(actor);
         const movedFromChain = movedFrom && {
@@ -6084,7 +6808,7 @@ export class FSService extends PuterService {
                     EVENT_DISPATCH_CONCURRENCY,
                     (entry) =>
                         events.dispatchFs(key, entry, {
-                            actingUserId,
+                            actingUserId: writerId,
                             handlerDepth,
                             viaWorker,
                             ancestors: () => ancestors(entry),
@@ -6214,6 +6938,8 @@ export class FSService extends PuterService {
             console.warn('missing event emissions');
         }
         this.#dispatchEvents(name, entry, { movedFrom });
+        if (movedFrom) this.services.fileSearch?.noteMoved(entry);
+        else this.services.fileSearch?.noteChanged(entry.userId, [entry]);
     }
 
     async #undoMoveThatBreaksTree(
@@ -6378,9 +7104,9 @@ export class FSService extends PuterService {
         const newOwnerId = destinationParent.userId;
         if (newOwnerId !== source.userId) {
             const [incomingSize, freedSize] = await Promise.all([
-                this.#entryStorageSize(source),
+                this.#entryStorageSizeWithVersions(source, newOwnerId),
                 replaced?.userId === newOwnerId
-                    ? this.#entryStorageSize(replaced)
+                    ? this.#entryStorageSizeWithVersions(replaced, newOwnerId)
                     : 0,
             ]);
             await this.#assertStorageAllowance(
@@ -6466,10 +7192,19 @@ export class FSService extends PuterService {
         // The subtree changed hands, so the owner recorded on its shares did
         // too. Stale there drops them from the new owner's outbound listing.
         if (newOwnerId !== source.userId) {
-            await this.stores.share.reassignEntryOwnerUnder(
-                newOwnerId,
-                finalPath,
-            );
+            await Promise.all([
+                this.stores.share.reassignEntryOwnerUnder(
+                    newOwnerId,
+                    finalPath,
+                ),
+                // Whoever has versions by now, earlier owners may have had them.
+                fileLibrarySwitches(this.config).versions &&
+                    this.#reassignVersions(
+                        source.userId,
+                        newOwnerId,
+                        finalPath,
+                    ),
+            ]);
         }
 
         try {
@@ -6489,6 +7224,7 @@ export class FSService extends PuterService {
         this.#dispatchEvents('fs.move.node', updated, {
             movedFrom: { path: source.path },
         });
+        this.services.fileSearch?.noteMoved(updated, source.userId);
 
         // Deleting is a move into Trash, and a grant follows its entry there,
         // so recipients keep their access unless it is withdrawn here. Awaited,
@@ -6497,6 +7233,32 @@ export class FSService extends PuterService {
             await this.services.share.onEntryTrashed(updated);
         }
         return updated;
+    }
+
+    /**
+     * Counts the earlier versions under a moved entry towards its new owner.
+     * The move is done, so on a failure this is left to a task.
+     */
+    async #reassignVersions(
+        formerOwnerId: number,
+        newOwnerId: number,
+        path: string,
+    ): Promise<void> {
+        try {
+            await this.stores.fsEntry.reassignEarlierBytes(newOwnerId, path);
+        } catch (err) {
+            console.warn('[fs] versions of a move left to a task', err);
+            try {
+                await this.services.backgroundTasks.invoke(
+                    REASSIGN_VERSIONS_TASK,
+                    // Its own, so a later move is not taken for this one.
+                    `${formerOwnerId}.${uuidv4()}`,
+                    { ownerId: formerOwnerId },
+                );
+            } catch (error) {
+                console.error('[fs] versions of a move not reassigned', error);
+            }
+        }
     }
 
     /**
@@ -6714,7 +7476,10 @@ export class FSService extends PuterService {
             allowance.ownerId,
             sourceTotals.size,
             collision && replacesCollision
-                ? await this.#entryStorageSize(collision)
+                ? await this.#entryStorageSizeWithVersions(
+                      collision,
+                      allowance.ownerId,
+                  )
                 : 0,
             allowance.max,
         );
@@ -6788,7 +7553,7 @@ export class FSService extends PuterService {
         // batch of inserts and S3 copies. Copies are keyed by source uuid and
         // dropped once nothing under them is left to copy.
         const copyOf = new Map<string, FSEntry>([[source.uuid, newRoot]]);
-        await this.#walkSubtree(
+        await this.walkSubtree(
             source,
             async (page) => {
                 const items = page.flatMap((descendant): CopyItem[] => {
@@ -6851,6 +7616,15 @@ export class FSService extends PuterService {
         allowance: CopyAllowance,
     ): Promise<FSEntry[]> {
         const copied = new Array<FSEntry>(items.length);
+        const settle = () => {
+            publish(copied.filter(Boolean));
+            this.services.fileSearch?.noteCopied(
+                items.flatMap(({ source }, index) => {
+                    const copy = copied[index];
+                    return copy ? [{ source, copy }] : [];
+                }),
+            );
+        };
         const files: Array<{ item: CopyItem; index: number; key: string }> = [];
         const rows = await runWithConcurrencyLimitSettled(
             items,
@@ -6867,14 +7641,20 @@ export class FSService extends PuterService {
         );
         const rowFailure = rows.find((r) => r.status === 'rejected');
         if (rowFailure) {
-            publish(copied.filter(Boolean));
+            settle();
             throw (rowFailure as PromiseRejectedResult).reason;
         }
         if (files.length === 0) {
-            publish(copied);
+            settle();
             return copied;
         }
 
+        // A source may be deleted while its bytes are copied.
+        const held = this.services.fileMetadata?.holdForCopies(
+            files.flatMap(({ item }) =>
+                this.#copiesFileMetadata(item) ? [item.source] : [],
+            ),
+        );
         const results = await runWithConcurrencyLimitSettled(
             files,
             COPY_CONCURRENCY,
@@ -6885,7 +7665,7 @@ export class FSService extends PuterService {
                 const region = this.stores.s3Object.resolveRegion(
                     item.source.bucketRegion,
                 );
-                await this.stores.s3Object.copyObject(
+                const versionId = await this.stores.s3Object.copyObject(
                     {
                         sourceBucket: bucket,
                         sourceKey: item.source.uuid,
@@ -6894,23 +7674,24 @@ export class FSService extends PuterService {
                     },
                     region,
                 );
-                return this.#settleCopiedSize(
+                const size = await this.#settleCopiedSize(
                     item.source,
                     bucket,
                     key,
                     region,
                     allowance,
                 );
+                return { size, versionId };
             },
         );
         const landed = files.filter(
             (_, i) => results[i]?.status === 'fulfilled',
         );
-        const copiedSizes = new Map<string, number>();
+        const copies = new Map<string, { size: number; versionId?: string }>();
         files.forEach(({ key }, i) => {
             const result = results[i];
             if (result?.status === 'fulfilled') {
-                copiedSizes.set(key, result.value);
+                copies.set(key, result.value);
             }
         });
 
@@ -6921,7 +7702,7 @@ export class FSService extends PuterService {
                         userId,
                         uuid: key,
                         path: childPath(parent.path, name),
-                        size: copiedSizes.get(key) ?? source.size ?? 0,
+                        size: copies.get(key)?.size ?? source.size ?? 0,
                         contentType: undefined,
                         metadata: this.#copiedMetadata(source.metadata),
                         thumbnail: source.thumbnail,
@@ -6930,9 +7711,17 @@ export class FSService extends PuterService {
                         isPublic: source.isPublic,
                         bucket: source.bucket,
                         bucketRegion: source.bucketRegion,
+                        copyOf: this.#metadataSource({ source, parent }),
                     }) as FSEntryCreateInput,
             ),
             false,
+        );
+        await this.services.fileVersion.noteWritten(
+            created.map((entry) => ({
+                entry,
+                versionId: copies.get(entry.uuid)?.versionId,
+                replaces: false,
+            })),
         );
         const createdByUuid = new Map(
             created.map((entry) => [entry.uuid, entry]),
@@ -6960,8 +7749,17 @@ export class FSService extends PuterService {
                 // ignore — non-critical.
             }
         }
+        if (held) {
+            await this.services.fileMetadata.completeCopies(
+                await held,
+                landed.map(({ item: { source }, index }) => ({
+                    source,
+                    copy: copied[index]!,
+                })),
+            );
+        }
 
-        publish(copied.filter(Boolean));
+        settle();
         const failedAt = results.findIndex((r) => r?.status === 'rejected');
         if (failedAt === -1) return copied;
         const failed = files[failedAt] as (typeof files)[number];
@@ -7002,8 +7800,9 @@ export class FSService extends PuterService {
         allowance: CopyAllowance,
     ): Promise<number> {
         const recordedSize = source.size ?? 0;
-        const probed = await this.#probeObjectSize(bucket, key, region);
-        const copiedSize = typeof probed === 'number' ? probed : recordedSize;
+        const probed = await this.#probeObject(bucket, key, region);
+        const copiedSize =
+            probed === 'missing' ? recordedSize : (probed.size ?? recordedSize);
         if (copiedSize <= recordedSize) return copiedSize;
         try {
             await this.#assertStorageAllowance(
@@ -7032,10 +7831,12 @@ export class FSService extends PuterService {
     }: CopyItem): Parameters<FSEntryStore['createNonFileEntry']>[0] | null {
         const metadata = this.#copiedMetadata(source.metadata);
         const associatedAppId = source.associatedAppId;
+        const copyOf = this.#metadataSource({ source, parent });
         if (source.isDir) {
             return {
                 parent,
                 name,
+                copyOf,
                 kind: 'directory',
                 metadata,
                 thumbnail: source.thumbnail,
@@ -7047,6 +7848,7 @@ export class FSService extends PuterService {
             return {
                 parent,
                 name,
+                copyOf,
                 kind: 'symlink',
                 symlinkPath: source.symlinkPath,
                 metadata,
@@ -7057,6 +7859,7 @@ export class FSService extends PuterService {
             return {
                 parent,
                 name,
+                copyOf,
                 kind: 'shortcut',
                 shortcutTo: source.shortcutTo,
                 metadata,
@@ -7067,6 +7870,7 @@ export class FSService extends PuterService {
             return {
                 parent,
                 name,
+                copyOf,
                 kind: 'empty-file',
                 metadata,
                 thumbnail: source.thumbnail,
@@ -7076,6 +7880,23 @@ export class FSService extends PuterService {
             };
         }
         return null;
+    }
+
+    /** What a copy of `source` takes its file metadata from, if it does. */
+    #metadataSource(
+        item: Pick<CopyItem, 'source' | 'parent'>,
+    ): number | undefined {
+        return this.#copiesFileMetadata(item) ? item.source.id : undefined;
+    }
+
+    /** It is read as the source owner's and kept as the copy owner's. */
+    #copiesFileMetadata({
+        source,
+        parent,
+    }: Pick<CopyItem, 'source' | 'parent'>): boolean {
+        return [source.userId, parent.userId].every(
+            (ownerId) => fileLibraryFor(this.config, ownerId).metadata,
+        );
     }
 
     /**

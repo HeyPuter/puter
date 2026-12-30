@@ -20,11 +20,14 @@
 import { readFileSync } from 'node:fs';
 import { Pool, type PoolConfig, type QueryResult } from 'pg';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
+import { withTimeout } from '../../util/concurrency.js';
 import { Span } from '../../util/span.js';
 import {
     AbstractDatabaseClient,
     type BatchEntry,
     type BatchWriteOptions,
+    type ReadAloneOptions,
+    ReadUnansweredError,
     type WriteResult,
 } from './DatabaseClient';
 import { assertBindableParams } from './bindableParams.js';
@@ -34,7 +37,7 @@ import {
     type MigrationSession,
 } from './migrationRunner.js';
 import { preparePostgresSql } from './preparePostgresSql.js';
-import { retryLockConflicts } from './retriableErrors.js';
+import { isRetriableError, retryLockConflicts } from './retriableErrors.js';
 import { splitPostgresStatements } from './splitPostgresStatements.js';
 import type { IConfig } from '../../types';
 
@@ -69,6 +72,9 @@ enum Configuration {
 }
 
 const POSTGRES_INT8_OID = 20;
+const QUERY_CANCELED = '57014';
+/** How long past its limit a statement can go on before its server is gone. */
+const SERVER_GONE_MS = 30_000;
 const PREPARED_SQL_CACHE_SIZE = 1000;
 const INTEGER_TEXT_PATTERN = /^-?\d+$/u;
 
@@ -275,6 +281,61 @@ export class PostgresDatabaseClient extends AbstractDatabaseClient {
     ): Promise<Record<string, unknown>[]> {
         const result = await this.query(this.replicaPool, query, params);
         return normalizePostgresRows(result);
+    }
+
+    // Every read has a connection of its own here, so only the limit is extra.
+    @Span('db.readAlone', (query: string) => ({ 'db.statement': query }))
+    override async readAlone(
+        query: string,
+        params: unknown[] = [],
+        { deadline }: ReadAloneOptions = {},
+    ): Promise<Record<string, unknown>[]> {
+        if (deadline === undefined) return this.read(query, params);
+        try {
+            return await this.#readUntil(deadline, query, params);
+        } catch (cause) {
+            if (
+                (cause as { code?: string })?.code === QUERY_CANCELED ||
+                isRetriableError(cause)
+            )
+                throw new ReadUnansweredError({ cause });
+            throw cause;
+        }
+    }
+
+    async #readUntil(
+        deadline: number,
+        query: string,
+        params: unknown[],
+    ): Promise<Record<string, unknown>[]> {
+        this.timeLeft(deadline);
+        const conn = await this.replicaPool.connect();
+        let reusable = true;
+        const run = async (ms: number) => {
+            reusable = false;
+            await conn.query(
+                `BEGIN READ ONLY; SET LOCAL statement_timeout = ${ms}`,
+            );
+            try {
+                this.timeLeft(deadline);
+                return await this.query(conn, query, params);
+            } finally {
+                // Ends one that failed as well.
+                await conn.query('COMMIT');
+                reusable = true;
+            }
+        };
+        try {
+            const ms = this.timeLeft(deadline);
+            const result = await withTimeout(
+                run(ms),
+                ms + SERVER_GONE_MS,
+                () => new ReadUnansweredError(),
+            );
+            return normalizePostgresRows(result);
+        } finally {
+            conn.release(!reusable);
+        }
     }
 
     @Span('db.pread', (query: string) => ({ 'db.statement': query }))

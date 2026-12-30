@@ -116,6 +116,17 @@ describe('createEgressMeteringMiddleware', () => {
         );
     });
 
+    it('bills no body for a HEAD, which is sent none', () => {
+        const { res, buffered } = run({ method: 'HEAD' });
+        res.write(Buffer.alloc(1000));
+        res.end(Buffer.alloc(24));
+        finish(res);
+
+        expect(
+            usageOf(buffered[0]!.usages, 'egress:bytes')!.usageAmount,
+        ).toBeLessThan(100);
+    });
+
     it('bills one request per response, whatever its size', () => {
         const small = run();
         small.res.end();

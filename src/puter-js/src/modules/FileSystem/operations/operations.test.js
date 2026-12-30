@@ -3,6 +3,12 @@ import copy from './copy.js';
 import deleteFSEntry from './deleteFSEntry.js';
 import getReadURL from './getReadUrl.js';
 import getShareLink from './getShareLink.js';
+import getMetadata from './getMetadata.js';
+import listVersions from './listVersions.js';
+import restoreVersion from './restoreVersion.js';
+import search from './search.js';
+import searchCounts from './searchCounts.js';
+import setMetadata from './setMetadata.js';
 import mkdir from './mkdir.js';
 import move from './move.js';
 import read from './read.js';
@@ -10,6 +16,7 @@ import readdir from './readdir.js';
 import readdirSubdomains from './readdirSubdomains.js';
 import rename from './rename.js';
 import revokeReadURL from './revokeReadUrl.js';
+import scanMetadata from './scanMetadata.js';
 import share from './share.js';
 import sign from './sign.js';
 import space from './space.js';
@@ -94,15 +101,18 @@ const makeFS = () => ({
     copy, delete: deleteFSEntry, getReadURL, getShareLink, mkdir, move, read,
     readdir, readdirSubdomains, rename, revokeReadURL, share, sign, space,
     stat, unshare, write,
+    getMetadata, listVersions, restoreVersion, search, searchCounts,
+    scanMetadata, setMetadata,
 });
 
 const makeCache = () => {
     const store = new Map();
     return {
-        get: vi.fn(async key => store.get(key)),
+        get: vi.fn(key => store.get(key)),
         set: vi.fn((key, value) => store.set(key, value)),
         del: vi.fn(key => store.delete(key)),
         flushall: vi.fn(() => store.clear()),
+        keys: vi.fn(() => [...store.keys()]),
     };
 };
 
@@ -981,5 +991,438 @@ describe('getShareLink', () => {
         await expect(fs.getShareLink('/a/file.txt', undefined, vi.fn(), failed))
             .rejects.toMatchObject({ code: 'app_name_required' });
         expect(failed).toHaveBeenCalledWith(expect.objectContaining({ code: 'app_name_required' }));
+    });
+});
+
+// A plain `stat` keeps the callback behaviour it always had, odd cases included,
+// and one asking for metadata ends the same way.
+describe('stat callbacks', () => {
+    // A call that never settles stays shared for a while, so no path repeats.
+    let paths = 0;
+    let unhandled;
+    let listeners;
+
+    beforeEach(() => {
+        unhandled = [];
+        listeners = process.listeners('unhandledRejection');
+        process.removeAllListeners('unhandledRejection');
+        process.on('unhandledRejection', (e) => unhandled.push(e.message));
+    });
+    afterEach(() => {
+        process.removeAllListeners('unhandledRejection');
+        for ( const listener of listeners ) process.on('unhandledRejection', listener);
+    });
+
+    const run = async (extra, { fails = false, successThrows = false, errorThrows = false, calls = 1 }) => {
+        FakeXHR.respondWith = (_body, xhr) => {
+            if ( ! fails ) return { uid: 'u1' };
+            xhr.status = 404;
+            return { code: 'gone' };
+        };
+        const path = `/a/${++paths}`;
+        const seen = Array.from({ length: calls }, () => ({ callbacks: [], ends: 'unsettled' }));
+        seen.forEach((call) => {
+            fs.stat(path, {
+                ...extra,
+                success: () => {
+                    call.callbacks.push('success');
+                    if ( successThrows ) throw new Error('from success');
+                },
+                error: (e) => {
+                    call.callbacks.push(`error ${e.code ?? e.message}`);
+                    if ( errorThrows ) throw new Error('from error');
+                },
+            }).then(
+                () => { call.ends = 'resolved'; },
+                (e) => { call.ends = `rejected ${e.code ?? e.message}`; },
+            );
+        });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return { seen, unhandled: unhandled.splice(0) };
+    };
+
+    const one = (callbacks, ends) => ({ callbacks, ends });
+    const cases = [
+        [ 'a request that works', {}, one([ 'success' ], 'resolved'), [] ],
+        [ 'a success callback that throws', { successThrows: true },
+            one([ 'success', 'error from success' ], 'rejected from success'), [] ],
+        [ 'both callbacks throwing', { successThrows: true, errorThrows: true },
+            one([ 'success', 'error from success' ], 'unsettled'), [ 'from error' ] ],
+        [ 'a failed request', { fails: true }, one([ 'error gone' ], 'rejected gone'), [] ],
+        [ 'a failed request and an error callback that throws', { fails: true, errorThrows: true },
+            one([ 'error gone' ], 'unsettled'), [ 'from error' ] ],
+    ];
+
+    for ( const [ name, how, expected, thrown ] of cases ) {
+        it(`ends ${name} the same with and without customMetadata`, async () => {
+            const same = { seen: [ expected ], unhandled: thrown };
+            expect(await run({}, how)).toEqual(same);
+            expect(await run({ customMetadata: true }, how)).toEqual(same);
+        });
+    }
+
+    it('runs only the first caller\'s callbacks for two equal plain calls', async () => {
+        const { seen } = await run({}, { calls: 2 });
+        expect(seen).toEqual([ one([ 'success' ], 'resolved'), one([], 'resolved') ]);
+
+        const thrown = await run({}, { calls: 2, successThrows: true });
+        expect(thrown.seen).toEqual([
+            one([ 'success', 'error from success' ], 'rejected from success'),
+            one([], 'rejected from success'),
+        ]);
+        expect(thrown.unhandled).toEqual([]);
+
+        const failed = await run({}, { calls: 2, fails: true });
+        expect(failed.seen).toEqual([ one([ 'error gone' ], 'rejected gone'), one([], 'rejected gone') ]);
+    });
+
+    it('shares the request between two customMetadata calls, each with its own callbacks', async () => {
+        const { seen } = await run({ customMetadata: true }, { calls: 2, successThrows: true });
+        const each = one([ 'success', 'error from success' ], 'rejected from success');
+        expect(seen).toEqual([ each, each ]);
+        // `/stat` and `/fs/stat`, once between them.
+        expect(FakeXHR.requests).toHaveLength(2);
+    });
+});
+
+describe('restoreVersion', () => {
+    it('drops the file from the cache however it was addressed', async () => {
+        const item = { uid: 'u1', path: '/me/app/notes.txt', name: 'notes.txt' };
+        const { _cache, fsCacheKey } = globalThis.puter;
+        for ( const spelling of [ 'notes.txt', '/me/app/notes.txt', '/other/shared/notes.txt' ] ) {
+            _cache.set(fsCacheKey('item', spelling), item);
+        }
+        _cache.set(fsCacheKey('readdir', '.'), [ item ]);
+        _cache.set(fsCacheKey('item', 'other.txt'), { uid: 'u2' });
+        FakeXHR.respondWith = () => ({ uid: 'u1', path: '/me/app/notes.txt', name: 'notes.txt' });
+
+        await fs.restoreVersion({ uid: 'u1', version: 'v1' });
+
+        expect(_cache.keys()).toEqual([ fsCacheKey('item', 'other.txt') ]);
+    });
+});
+
+describe('setMetadata', () => {
+    beforeEach(() => {
+        FakeXHR.respondWith = () => ({ items: [{ path: '/a/f', uid: 'u', values: {} }] });
+    });
+
+    it('sends field names that look like options as fields', async () => {
+        const changes = { path: 'x', success: true, error: 'y', uid: 'z' };
+        const result = await fs.setMetadata('/a/f', changes);
+        expect(lastRequest().url).toBe('https://api.test/fs/metadata/set');
+        expect(lastBody()).toEqual({ paths: ['/a/f'], changes });
+        expect(result).toEqual({ path: '/a/f', uid: 'u', values: {} });
+    });
+
+    it('resolves an array for several items, and takes uids', async () => {
+        expect(await fs.setMetadata(['/a/f', 'g'], {})).toHaveLength(1);
+        expect(lastBody().paths).toEqual(['/a/f', '~/g']);
+        await fs.setMetadata({ uid: 'u', changes: { title: null } });
+        expect(lastBody()).toEqual({ uids: ['u'], changes: { title: null } });
+    });
+
+    it('rejects when the one item failed', async () => {
+        const failure = { code: 'forbidden', message: 'no' };
+        FakeXHR.respondWith = () => ({ items: [{ path: '/a/f', uid: 'u', error: failure }] });
+        const error = vi.fn();
+        await expect(fs.setMetadata('/a/f', {}, vi.fn(), error)).rejects.toEqual(failure);
+        expect(error).toHaveBeenCalledTimes(1);
+        await expect(fs.setMetadata(['/a/f'], {})).resolves.toHaveLength(1);
+    });
+});
+
+describe('metadata reads and folder fields', () => {
+    beforeEach(() => {
+        FakeXHR.respondWith = () => ({});
+    });
+
+    it('posts to each endpoint', async () => {
+        await fs.getMetadata('/a/f');
+        expect(lastBody()).toEqual({ path: '/a/f' });
+        await fs.scanMetadata('photos');
+        expect(lastRequest().url).toBe('https://api.test/fs/metadata/scan');
+        expect(lastBody()).toEqual({ path: '~/photos' });
+    });
+
+    it('names a folder by uid', async () => {
+        await fs.scanMetadata({ uid: 'u1' });
+        expect(lastBody()).toEqual({ uid: 'u1' });
+    });
+
+    it.each([
+        ['getMetadata', {}],
+        ['scanMetadata', {}],
+        ['listVersions', {}],
+        ['restoreVersion', { version: 'v1' }],
+        ['restoreVersion', {}],
+    ])('%s rejects when no item is named, without a request', async (name, options) => {
+        const missing = { message: 'Either path or uid must be provided.', code: 'NO_PATH_OR_UID' };
+        await expect(fs[name](options)).rejects.toEqual(missing);
+        await expect(fs[name](undefined, options.version)).rejects.toEqual(missing);
+        await expect(fs[name]({ ...options, path: '' })).rejects.toEqual(missing);
+        expect(FakeXHR.requests).toHaveLength(0);
+    });
+});
+
+describe('search', () => {
+    beforeEach(() => {
+        FakeXHR.respondWith = () => ({
+            items: [{ uuid: 'u', path: '/a/f', isDir: false, customMetadata: { title: 'T' } }],
+            total: 1,
+        });
+    });
+
+    it('always sends a cursor and maps the items', async () => {
+        const page = await fs.search('boat');
+        expect(lastRequest().url).toBe('https://api.test/fs/search');
+        expect(lastBody()).toEqual({ query: 'boat', cursor: null });
+        expect(page.total).toBe(1);
+        expect(page.items[0]).toMatchObject({ is_dir: false, customMetadata: { title: 'T' } });
+    });
+
+    it('takes options alone', async () => {
+        await fs.search({ path: 'photos', where: { kind: 'image' }, limit: 0 });
+        expect(lastBody()).toEqual({
+            query: '', cursor: null, path: '~/photos', where: { kind: 'image' }, limit: 0,
+        });
+    });
+
+    it('wraps a bare array', async () => {
+        FakeXHR.respondWith = () => [{ uuid: 'u', path: '/a/f' }];
+        expect((await fs.search('boat')).items).toHaveLength(1);
+    });
+});
+
+describe('searchCounts', () => {
+    it('sends the search and resolves the counts', async () => {
+        const counts = { total: 2, fields: [{ name: 'city', type: 'text', values: [{ value: 'x', count: 2 }] }] };
+        FakeXHR.respondWith = () => counts;
+        await expect(fs.searchCounts('a', { path: 'photos', where: { city: 'x' }, fields: ['city'] })).resolves.toEqual(counts);
+        expect(lastRequest().url).toBe('https://api.test/fs/search/counts');
+        expect(lastBody()).toEqual({ query: 'a', path: '~/photos', where: { city: 'x' }, fields: ['city'] });
+        await fs.searchCounts({ where: { kind: 'image' }, fields: [] });
+        expect(lastBody()).toEqual({ query: '', where: { kind: 'image' }, fields: [] });
+    });
+
+});
+
+describe('a server without the newer features', () => {
+    it.each([
+        ['searchCounts', 'a'],
+        ['getMetadata', '/a/f'],
+        ['setMetadata', '/a/f', { tags: ['x'] }],
+        ['scanMetadata', '/a'],
+        ['listVersions', '/a/f'],
+        ['restoreVersion', '/a/f', 'v1'],
+        ['read', '/a/f', { version: 'v1' }],
+    ])('rejects %s with not_enabled', async (method, ...args) => {
+        FakeXHR.respondWith = (body, xhr) => {
+            xhr.status = 404;
+            return { code: 'not_found', message: 'Not Found' };
+        };
+        const error = vi.fn();
+        const refused = { code: 'not_enabled', message: expect.stringContaining('not available on this server') };
+        await expect(fs[method](...args, () => {}, error)).rejects.toMatchObject(refused);
+        expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(refused));
+    });
+
+    it('keeps the code of a missing item', async () => {
+        FakeXHR.respondWith = (body, xhr) => {
+            xhr.status = 404;
+            return { code: 'subject_does_not_exist' };
+        };
+        await expect(fs.getMetadata('/a/f')).rejects.toMatchObject({ code: 'subject_does_not_exist' });
+        await expect(fs.listVersions('/a/f')).rejects.toMatchObject({ code: 'subject_does_not_exist' });
+    });
+
+    it('rejects a filtered search answered by a name search', async () => {
+        FakeXHR.respondWith = () => [{ uid: 'u1' }];
+        for ( const options of [{ path: '/a' }, { where: { city: 'x' } }, { sortBy: 'name' }, { includeTotal: true }] ) {
+            await expect(fs.search('a', options)).rejects.toMatchObject({ code: 'not_enabled' });
+        }
+        await expect(fs.search('a', { limit: 5 })).resolves.toMatchObject({ items: [{ uid: 'u1' }] });
+    });
+
+    it('falls back to the name search when search is switched off', async () => {
+        FakeXHR.respondWith = (body, xhr) => {
+            if ( ! ('cursor' in body) ) return [{ uid: 'u1' }];
+            xhr.status = 404;
+            return { code: 'not_enabled' };
+        };
+        const page = await fs.search('a', { limit: 5 });
+        expect(page.items).toHaveLength(1);
+        expect(lastBody()).toEqual({ query: 'a', limit: 5 });
+        await expect(fs.search('a', { path: '/a' })).rejects.toMatchObject({ code: 'not_enabled' });
+    });
+
+    const link = { path: '/a/f', recipient: { anyone: true, requireAccount: false } };
+
+    it('makes no link when the server does not know links without an account', async () => {
+        FakeXHR.respondWith = (body, xhr) => {
+            xhr.status = 404;
+            return { code: 'not_found' };
+        };
+        await expect(fs.share(link)).rejects.toMatchObject({ code: 'not_enabled' });
+        expect(FakeXHR.requests.every((r) => r.url.includes('/share/public/'))).toBe(true);
+    });
+
+    it('asks the server about such links once, also for shares made together, and again after a failure', async () => {
+        let status = 500;
+        FakeXHR.respondWith = (body, xhr) => {
+            if ( ! xhr.url.includes('/share/public/') ) return { status: 'success', results: [{ status: 'success', anyone: true, requireAccount: false }] };
+            xhr.status = status;
+            return { code: status === 404 ? 'link_not_found' : 'internal_error' };
+        };
+        const questions = () => FakeXHR.requests.filter((r) => r.url.includes('/share/public/')).length;
+        await expect(fs.share(link)).rejects.toMatchObject({ code: 'internal_error' });
+        expect(questions()).toBe(1);
+        status = 404;
+        await Promise.all([fs.share(link), fs.share(link)]);
+        await fs.share(link);
+        expect(questions()).toBe(2);
+    });
+
+    it('takes back a link made as one that needs an account', async () => {
+        FakeXHR.respondWith = (body, xhr) => {
+            if ( xhr.url.includes('/share/public/') ) {
+                xhr.status = 404;
+                return { code: 'link_not_found' };
+            }
+            if ( xhr.url.endsWith('/share/revoke') ) return { revoked: 1 };
+            return { status: 'success', results: [{ status: 'success', anyone: true, is_new: true, path: '/a/f' }] };
+        };
+        await expect(fs.share(link)).rejects.toMatchObject({ code: 'not_enabled' });
+        expect(lastRequest().url).toBe('https://api.test/share/revoke');
+        expect(lastBody()).toEqual({ recipients: [{ anyone: true }], items: [{ path: '/a/f' }] });
+    });
+
+    it('refuses link options that would be ignored', async () => {
+        await expect(fs.share({ path: '/a/f', recipient: { anyone: true }, expiresAt: 5 }))
+            .rejects.toMatchObject({ code: 'bad_request' });
+        expect(FakeXHR.requests).toHaveLength(0);
+    });
+});
+
+describe('versions', () => {
+    it('listVersions(path, success) takes bare callbacks, and a null cursor is the first page', async () => {
+        FakeXHR.respondWith = () => ({ items: [] });
+        const success = vi.fn();
+        await fs.listVersions('/a/f', success);
+        expect(success).toHaveBeenCalledExactlyOnceWith({ items: [] });
+        await fs.listVersions('/a/f', { cursor: null });
+        expect(lastBody()).toEqual({ path: '/a/f' });
+    });
+
+    it('lists, restores and reads a version', async () => {
+        FakeXHR.respondWith = () => ({ items: [] });
+        await fs.listVersions('/a/f', { limit: 5 });
+        expect(lastBody()).toEqual({ path: '/a/f', limit: 5 });
+
+        FakeXHR.respondWith = () => ({ uuid: 'u', path: '/a/f', isDir: false });
+        const item = await fs.restoreVersion('/a/f', 'v1');
+        expect(lastBody()).toEqual({ path: '/a/f', version: 'v1' });
+        expect(item.is_dir).toBe(false);
+
+        await fs.listVersions({ uid: 'u', limit: 5 });
+        expect(lastBody()).toEqual({ uid: 'u', limit: 5 });
+        await fs.restoreVersion({ uid: 'u', version: 'v1' });
+        expect(lastBody()).toEqual({ uid: 'u', version: 'v1' });
+        // Where the file is now, which is what's cached.
+        expect(puter._cache.del).toHaveBeenLastCalledWith(puter.fsCacheKey('readdir', '/a'));
+        expect(puter._cache.flushall).not.toHaveBeenCalled();
+
+        FakeXHR.respondWith = () => new Blob(['old']);
+        await fs.read('/a/f', { version: 'v1', cache: true });
+        expect(lastRequest().url).toBe('https://api.test/fs/versions/read?path=%2Fa%2Ff&version=v1');
+        expect(lastRequest().requestHeaders['Cache-Control']).toBe('no-cache');
+
+        const uid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+        await fs.read(uid, { version: 'v1' });
+        expect(lastRequest().url).toBe(`https://api.test/fs/versions/read?uid=${uid}&version=v1`);
+        await fs.read('/a/f', { version: 'v1', offset: 0, byte_count: 8 });
+        expect(lastRequest().url).toBe('https://api.test/fs/versions/read?path=%2Fa%2Ff&version=v1&offset=0&byte_count=8');
+    });
+});
+
+describe('customMetadata on readdir and stat', () => {
+    const entry = { uuid: 'u', path: '/a/f', isDir: false };
+
+    it('keeps enriched readdir entries out of the caches', async () => {
+        FakeXHR.respondWith = () => [{ ...entry, customMetadata: { title: 'T' } }];
+        const items = await fs.readdir('/a', { customMetadata: true });
+        expect(lastBody().customMetadata).toBe(true);
+        expect(items[0].customMetadata).toEqual({ title: 'T' });
+        expect(puter._cache.set).not.toHaveBeenCalled();
+    });
+
+    it('does not share a readdir request with a plain one', async () => {
+        FakeXHR.respondWith = () => [];
+        await Promise.all([fs.readdir('/a'), fs.readdir('/a', { customMetadata: true })]);
+        expect(FakeXHR.requests).toHaveLength(2);
+    });
+
+    it('refuses a slice with it as the server does, and leaves the other forms alone', async () => {
+        const error = vi.fn();
+        const refusal = { message: '`customMetadata` needs a paged listing: pass `cursor`, null for the first page', code: 'bad_request' };
+        await expect(fs.readdir('/a', { limit: 5, customMetadata: true }, undefined, error)).rejects.toEqual(refusal);
+        expect(error).toHaveBeenCalledExactlyOnceWith(refusal);
+        await expect(fs.readdir('/a', { offset: 5, customMetadata: true })).rejects.toEqual(refusal);
+        expect(FakeXHR.requests).toHaveLength(0);
+
+        FakeXHR.respondWith = () => ({ items: [] });
+        for ( const options of [
+            { limit: 5, customMetadata: false },
+            { limit: 5, customMetadata: true, cursor: null },
+            { limit: 5, customMetadata: true, includeTotal: true },
+            { limit: 5, customMetadata: true, recursive: true },
+        ] ) await fs.readdir('/a', options);
+        expect(FakeXHR.requests).toHaveLength(4);
+    });
+
+    it('asks again by uid when the path holds another file by then', async () => {
+        FakeXHR.respondWith = (body, xhr) => {
+            if ( ! xhr.url.endsWith('/fs/stat') ) return { uid: 'u', is_dir: false };
+            return body.uid === 'u'
+                ? { uid: 'u', customMetadata: { title: 'Mine' } }
+                : { uid: 'other', customMetadata: { title: 'Theirs' } };
+        };
+        const item = await fs.stat('/a/f', { customMetadata: true });
+        expect(item.customMetadata).toEqual({ title: 'Mine' });
+    });
+
+    it('adds metadata to the usual stat shape, and caches it without', async () => {
+        FakeXHR.respondWith = (body, xhr) => xhr.url.endsWith('/fs/stat')
+            ? { ...entry, customMetadata: { title: 'T' } }
+            : { uid: 'u', is_dir: false };
+        const success = vi.fn();
+        const item = await fs.stat('/a/f', { customMetadata: true, success });
+        expect(item).toEqual({ uid: 'u', is_dir: false, customMetadata: { title: 'T' } });
+        expect(success).toHaveBeenCalledExactlyOnceWith(item);
+        expect(puter._cache.set.mock.calls[0][1]).not.toHaveProperty('customMetadata');
+    });
+});
+
+describe('no-account link shares', () => {
+    it('sends requireAccount and expiresAt and exposes the link', async () => {
+        FakeXHR.respondWith = (body, xhr) => {
+            if ( xhr.url.includes('/share/public/') ) {
+                xhr.status = 404;
+                return { code: 'link_not_found' };
+            }
+            xhr.status = 200;
+            return { results: [{ status: 'success', uid: 's', anyone: true, url: 'https://x/s/t', requireAccount: false, expiresAt: 5 }] };
+        };
+        const [link] = await fs.share({
+            path: '/a/f', recipient: { anyone: true, requireAccount: false }, expiresAt: 5,
+        });
+        expect(lastBody()).toMatchObject({ recipients: [{ anyone: true, requireAccount: false }], expiresAt: 5 });
+        expect(link).toMatchObject({ url: 'https://x/s/t', requireAccount: false, expiresAt: 5 });
+        await fs.share({ path: '/a/f', recipient: { anyone: true, requireAccount: false }, expiresAt: null, rotate: true });
+        expect(lastBody()).toMatchObject({ expiresAt: null, rotate: true });
+        // The server is asked about such links once, not on every share, with a token shaped like a real one.
+        const asked = FakeXHR.requests.filter((r) => r.url.includes('/share/public/'));
+        expect(asked).toHaveLength(1);
+        expect(asked[0].url).toMatch(/\/share\/public\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[\w-]{43}$/);
     });
 });

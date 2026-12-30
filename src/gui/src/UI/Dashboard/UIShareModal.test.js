@@ -66,6 +66,212 @@ afterEach(() => {
     document.body.innerHTML = '';
 });
 
+describe('UIShareModal links that need no account', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    let link;
+    const access = () => $('.share-modal-link-access');
+    const expiry = () => $('.library-link-expiry-choice');
+    const days = iso => Math.round((new Date(iso).getTime() - Date.now()) / DAY);
+    const shared = () => puter.fs.share.mock.calls.at(-1)[0];
+
+    beforeEach(() => {
+        window.gui_params = { file_library: { publicLinks: true } };
+        window.copy_to_clipboard = vi.fn(async () => {});
+        link = null;
+        puter.fs.share = vi.fn(async ({ paths, recipient, mode, expiresAt }) => {
+            link = { anyone: true, mode, requireAccount: recipient.requireAccount ?? true, ...(recipient.requireAccount === false ? { url: 'https://puter.test/s/tok', expiresAt } : {}) };
+            return paths.map(path => ({ ...link, path }));
+        });
+        puter.fs.getShares = vi.fn(async () => (link ? [link] : []));
+        puter.fs.unshare = vi.fn(async () => {
+            link = null;
+            return { failed: [] };
+        });
+    });
+    afterEach(() => {
+        delete window.gui_params;
+    });
+
+    it('are not offered unless the deployment has them, or on an item that is not yours', async () => {
+        window.gui_params = {};
+        UIShareModal({ path: '/alice/a.txt' });
+        await settle();
+        expect($('.share-modal-link-access option[value="public"], .library-link-expiry')).toHaveLength(0);
+        document.body.innerHTML = '';
+        window.gui_params = { file_library: { publicLinks: true } };
+        UIShareModal({ path: '/bob/a.txt' });
+        await settle();
+        expect($('.share-modal-general, .library-link-expiry')).toHaveLength(0);
+    });
+
+    it('open the item to view for 30 days, and copy the address the server gave', async () => {
+        UIShareModal({ path: '/alice/a.txt', fsentry: { uid: 'u1' } });
+        await settle();
+        expect($('.library-link-expiry').prop('hidden')).toBe(true);
+        access().val('public').trigger('change');
+        await settle();
+        expect(shared()).toMatchObject({ paths: ['/alice/a.txt'], recipient: { anyone: true, requireAccount: false }, mode: 'read' });
+        expect(days(shared().expiresAt)).toBe(30);
+        expect(access().val()).toBe('public');
+        // View only.
+        expect($('.share-modal-link-mode').prop('hidden')).toBe(true);
+        expect($('.library-link-expiry').prop('hidden')).toBe(false);
+        $('.share-modal-copy-link').trigger('click');
+        await settle();
+        expect(window.copy_to_clipboard).toHaveBeenCalledWith('https://puter.test/s/tok');
+    });
+
+    it('change when they expire: in days, on a date, or never', async () => {
+        link = { anyone: true, mode: 'read', requireAccount: false, url: 'x', expiresAt: null };
+        UIShareModal({ path: '/alice/a.txt' });
+        await settle();
+        expect(expiry().val()).toBe('never');
+        expiry().val('7')[0].dispatchEvent(new Event('change'));
+        await settle();
+        expect(days(shared().expiresAt)).toBe(7);
+        expect(expiry().val()).toBe('current');
+
+        expiry().val('date')[0].dispatchEvent(new Event('change'));
+        const [input] = $('.library-link-expiry-date');
+        expect(input.hidden).toBe(false);
+        const calls = puter.fs.share.mock.calls.length;
+        input.value = '2001-01-01';
+        input.dispatchEvent(new Event('change'));
+        input.dispatchEvent(new Event('blur'));
+        expect(input.getAttribute('aria-invalid')).toBe('true');
+        expect(puter.fs.share.mock.calls.length).toBe(calls);
+        const [, max] = [input.min, input.max];
+        input.value = max;
+        input.dispatchEvent(new Event('change'));
+        input.dispatchEvent(new Event('blur'));
+        await settle();
+        const last = new Date(shared().expiresAt);
+        expect(last.getTime()).toBeLessThan(Date.now() + 365 * DAY);
+        expect([last.getHours(), last.getMinutes()]).toEqual([23, 59]);
+
+        expiry().val('never')[0].dispatchEvent(new Event('change'));
+        await settle();
+        expect(shared().expiresAt).toBeNull();
+    });
+
+    it('can be turned off, or into a link that needs an account', async () => {
+        link = { anyone: true, mode: 'read', requireAccount: false, url: 'x', expiresAt: null };
+        UIShareModal({ path: '/alice/a.txt', fsentry: { uid: 'u1' } });
+        await settle();
+        access().val('anyone').trigger('change');
+        await settle();
+        expect(shared()).toEqual({ paths: ['/alice/a.txt'], recipient: { anyone: true }, mode: 'read' });
+        $('.share-modal-copy-link').trigger('click');
+        await settle();
+        expect(window.copy_to_clipboard.mock.calls[0][0]).not.toBe('x');
+        access().val('restricted').trigger('change');
+        await settle();
+        expect(puter.fs.unshare).toHaveBeenCalledWith({ paths: ['/alice/a.txt'], recipient: { anyone: true } });
+        expect(access().val()).toBe('restricted');
+    });
+
+    it('say when they have expired', async () => {
+        link = { anyone: true, mode: 'read', requireAccount: false, url: 'x', expiresAt: '2020-01-01T00:00:00Z' };
+        UIShareModal({ path: '/alice/a.txt' });
+        await settle();
+        expect($('.share-modal-general-note').text()).toBe(i18n('library_link_expired_note'));
+    });
+
+    it('are shown as off, not as an account link, once the deployment stops offering them', async () => {
+        window.gui_params = {};
+        link = { anyone: true, mode: 'read', requireAccount: false, url: 'x', expiresAt: null };
+        UIShareModal({ path: '/alice/a.txt', fsentry: { uid: 'u1' } });
+        await settle();
+        expect(access()[0].value).toBe('public');
+        // Shown, not offered again.
+        expect($('.share-modal-link-access option[value="public"]').prop('disabled')).toBe(true);
+        expect($('.library-link-expiry')).toHaveLength(0);
+        expect($('.share-modal-general-note').text()).toBe(i18n('library_link_public_off_note'));
+        expect($('.share-modal-general-icon-open')).toHaveLength(0);
+        // The account link is another address, and opens nothing here.
+        expect($('.share-modal-copy-link').prop('hidden')).toBe(true);
+        access().val('public').trigger('change');
+        await settle();
+        expect(puter.fs.share).not.toHaveBeenCalled();
+
+        access().val('restricted').trigger('change');
+        await settle();
+        expect(puter.fs.unshare).toHaveBeenCalledWith({ paths: ['/alice/a.txt'], recipient: { anyone: true } });
+        expect(access().val()).toBe('restricted');
+        expect($('.share-modal-copy-link').prop('hidden')).toBe(false);
+
+        link = { anyone: true, mode: 'read', requireAccount: false, url: 'x', expiresAt: null };
+        document.body.innerHTML = '';
+        UIShareModal({ path: '/alice/a.txt', fsentry: { uid: 'u1' } });
+        await settle();
+        access().val('anyone').trigger('change');
+        await settle();
+        expect(shared()).toEqual({ paths: ['/alice/a.txt'], recipient: { anyone: true }, mode: 'read' });
+        expect(access().val()).toBe('anyone');
+    });
+
+    it('leave someone else’s item with its own link to copy', async () => {
+        link = { anyone: true, mode: 'read', requireAccount: false, expiresAt: null };
+        UIShareModal({ path: '/bob/a.txt', fsentry: { uid: 'u1' } });
+        await settle();
+        $('.share-modal-copy-link').trigger('click');
+        await settle();
+        expect($('.share-modal-copy-link').prop('hidden')).toBe(false);
+        expect(window.copy_to_clipboard.mock.calls[0][0]).toContain('u1');
+    });
+
+    it('say how many items got one when some were refused', async () => {
+        const all = Array.from({ length: 51 }, (_, i) => `/alice/f${i}`);
+        const { share } = puter.fs;
+        puter.fs.share = vi.fn(async request => (await share(request)).filter(({ path }) => path !== '/alice/f3'));
+        UIShareModal({ items: all.map(path => ({ path })) });
+        await settle();
+        access().val('public').trigger('change');
+        await settle();
+        expect($('.share-modal-status').hasClass('share-modal-status-error')).toBe(true);
+        expect($('.share-modal-status').text()).toBe('Link access changed on 50 of 51 items');
+        // Too many to list again, so this is what stays on screen.
+        expect(access()[0].value).toBe('mixed');
+        expect($('.share-modal-copy-link').prop('hidden')).toBe(true);
+
+        // Or when a later request failed.
+        puter.fs.share.mockImplementationOnce(share).mockRejectedValueOnce({ code: 'too_many_requests', message: 'Too many requests' });
+        access().val('public').trigger('change');
+        await settle();
+        expect($('.share-modal-status').text()).toBe('Link access changed on 50 of 51 items. Too many requests');
+    });
+
+    it('report a refusal, and an upgrade when the plan lacks them', async () => {
+        UIShareModal({ path: '/alice/a.txt' });
+        await settle();
+        puter.fs.share.mockRejectedValueOnce({ code: 'forbidden', message: 'Your team does not allow these links' });
+        access().val('public').trigger('change');
+        await settle();
+        expect($('.share-modal-status').text()).toBe('Your team does not allow these links');
+        expect(access().val()).toBe('restricted');
+        puter.fs.share.mockRejectedValueOnce({ code: 'subscription_required', message: 'x' });
+        access().val('public').trigger('change');
+        await settle();
+        expect($('.share-modal-status').text()).toBe(i18n('share_link_requires_plan'));
+    });
+
+    it('copy every address of a selection, and only those', async () => {
+        const urls = { '/alice/a': 'https://puter.test/s/a', '/alice/b': 'https://puter.test/s/b' };
+        puter.fs.getShares = vi.fn(async path => [{ anyone: true, mode: 'read', requireAccount: false, url: urls[path], expiresAt: null }]);
+        UIShareModal({ items: Object.keys(urls).map(path => ({ path })) });
+        await settle();
+        expect($('.share-modal-copy-link').prop('hidden')).toBe(false);
+        $('.share-modal-copy-link').trigger('click');
+        await settle();
+        expect(window.copy_to_clipboard).toHaveBeenCalledWith('https://puter.test/s/a\nhttps://puter.test/s/b');
+        document.body.innerHTML = '';
+        puter.fs.getShares = vi.fn(async () => []);
+        UIShareModal({ items: Object.keys(urls).map(path => ({ path })) });
+        await settle();
+        expect($('.share-modal-copy-link').prop('hidden')).toBe(true);
+    });
+});
+
 describe('UIShareModal general access', () => {
     const items = (count) => Array.from({ length: count }, (_, i) => ({ path: `/alice/f${i}.txt` }));
 
@@ -81,6 +287,28 @@ describe('UIShareModal general access', () => {
         await settle();
         expect(puter.fs.unshare).toHaveBeenCalledTimes(2);
         expect($('.share-modal-link-access').val()).toBe('restricted');
+    });
+
+    it('answers for ordinary shares as it does without the file library', async () => {
+        const some = async ({ paths, mode }) => paths.slice(1).map(path => ({ path, holder: 'bob', mode }));
+        puter.fs.getShares = vi.fn(async path => [{ holder: 'bob', mode: 'read', issuer: 'alice', path }]);
+        puter.fs.share = vi.fn(some);
+        UIShareModal({ items: items(3) });
+        await settle();
+        $('.share-modal-row-mode').val('write').trigger('change');
+        await settle();
+        expect($('.share-modal-status').text()).toBe(i18n('share_access_updated_items', { recipient: 'bob', count: 3 }));
+        $('.share-modal-link-access').val('anyone').trigger('change');
+        await settle();
+        expect($('.share-modal-status').text()).toBe(i18n('share_link_on_read_items'));
+
+        document.body.innerHTML = '';
+        puter.fs.share.mockImplementationOnce(some).mockRejectedValueOnce({ code: 'too_many_requests', message: 'Too many requests' });
+        UIShareModal({ items: items(60) });
+        await settle();
+        $('.share-modal-link-access').val('anyone').trigger('change');
+        await settle();
+        expect($('.share-modal-status').text()).toBe('Too many requests');
     });
 
     it('shows the error when closing the link is refused', async () => {

@@ -20,6 +20,10 @@
 import { AppFeedbackStore } from './appFeedback/AppFeedbackStore.js';
 import { AppStore } from './app/AppStore.js';
 import { BackgroundTaskStore } from './backgroundTask/BackgroundTaskStore.js';
+import { FileMetadataStore } from './fileMetadata/FileMetadataStore.js';
+import { FileSearchQueryStore } from './fileSearch/FileSearchQueryStore.js';
+import { FileSearchStore } from './fileSearch/FileSearchStore.js';
+import { FileVersionStore } from './fs/FileVersionStore.js';
 import { FSEntryStore } from './fs/FSEntryStore.js';
 import { GroupStore } from './group/GroupStore.js';
 import { DurableSubscriptionStore } from './events/DurableSubscriptionStore.js';
@@ -76,6 +80,10 @@ declare module './types.js' {
         pendingDelivery: PendingDeliveryStore;
         presence: PresenceStore;
         backgroundTask: BackgroundTaskStore;
+        fileMetadata: FileMetadataStore;
+        fileSearch: FileSearchStore;
+        fileVersion: FileVersionStore;
+        fileSearchQuery: FileSearchQueryStore;
     }
 }
 
@@ -122,4 +130,9 @@ export const puterStores = {
     presence: PresenceStore,
     // A leaf: only uses clients.db.
     backgroundTask: BackgroundTaskStore,
+    // Leaves: only use clients.db.
+    fileMetadata: FileMetadataStore,
+    fileSearch: FileSearchStore,
+    fileVersion: FileVersionStore,
+    fileSearchQuery: FileSearchQueryStore,
 } satisfies IPuterStoreRegistry;

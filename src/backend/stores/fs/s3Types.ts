@@ -83,6 +83,44 @@ export interface GetObjectInput {
     bucket: string;
     objectKey: string;
     range?: string;
+    /** An earlier version; the current one when left out. */
+    versionId?: string;
+}
+
+export interface ObjectHead {
+    size: number | null;
+    contentType: string | null;
+    etag: string | null;
+    /** What it was stored with, names in lower case. */
+    metadata: Record<string, string>;
+    /** Left out where the bucket keeps no versions. */
+    versionId?: string;
+    /** In an archive tier, so it can't be read until it is retrieved. */
+    archived: boolean;
+}
+
+export interface ObjectVersion {
+    versionId: string;
+    size: number;
+    modified: Date | null;
+    isCurrent: boolean;
+    archived: boolean;
+}
+
+/**
+ * `suspended`: the versions it has are kept, but an overwrite adds none.
+ * `unknown`: the store won't say. Any versions there may be readable, but an
+ * overwrite can't count on adding one.
+ */
+export type BucketVersioning = 'enabled' | 'suspended' | 'none' | 'unknown';
+
+export interface ListObjectVersionsInput {
+    bucket: string;
+    objectKey: string;
+    /** Resume after this version. */
+    after?: string;
+    /** At most this many; the store's page size otherwise. */
+    limit?: number;
 }
 
 export interface SignedReadInput {
@@ -105,10 +143,14 @@ export interface GetObjectResult {
 export interface CopyObjectInput {
     sourceBucket: string;
     sourceKey: string;
+    /** Copy this version of the source rather than its current one. */
+    sourceVersionId?: string;
     destinationBucket: string;
     destinationKey: string;
     contentType?: string;
     metadataDirective?: 'COPY' | 'REPLACE';
+    /** Stored with the copy. Takes `REPLACE`. */
+    metadata?: Record<string, string>;
 }
 
 export interface DeleteObjectsInput {
