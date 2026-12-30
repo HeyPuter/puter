@@ -75,11 +75,13 @@ beforeEach(() => {
     forget_recent_recipients();
     globalThis.puter = {
         teams: {
-            listMembers: vi.fn(async () => [
-                { username: 'me' },
-                { username: 'bob' },
-                { username: 'carol' },
-            ]),
+            listDirectory: vi.fn(async () => ({
+                items: [
+                    { username: 'me', uuid: 'u-1', role: 'owner' },
+                    { username: 'bob', uuid: 'u-2', role: 'member' },
+                    { username: 'carol', uuid: 'u-3', role: 'member' },
+                ],
+            })),
         },
         kv: {
             get: vi.fn(async () => [

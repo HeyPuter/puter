@@ -1,0 +1,68 @@
+name: GUI Tests
+
+# Always triggers so it can be a required PR check; the `changes` job below
+# decides whether relevant paths actually changed, and `gui-tests` is skipped
+# when they didn't, which still satisfies a required check. The suite imports
+# puter.js sources and its browser tests load the built SDK, so SDK changes run
+# it too.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      gui: ${{ steps.filter.outputs.gui }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        with:
+          filters: |
+            gui:
+              - 'src/gui/**'
+              - 'src/puter-js/src/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - '.github/workflows/gui-tests.yaml'
+
+  gui-tests:
+    needs: changes
+    if: needs.changes.outputs.gui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build puter.js SDK
+        run: npm run build
+        working-directory: src/puter-js
+
+      - name: Install Playwright chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run GUI tests
+        run: npm test
+        working-directory: src/gui
+        env:
+          CI: 'true'
