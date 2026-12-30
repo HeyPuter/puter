@@ -18,7 +18,7 @@
  */
 
 import type { Request, Response } from 'express';
-import type { Actor } from '../../core/actor.js';
+import { type Actor, handlerDepthOf } from '../../core/actor.js';
 import { Controller, Post } from '../../core/http/decorators.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import { bodyRecord } from '../../core/http/requestBody.js';
@@ -114,7 +114,10 @@ export class MetadataController extends PuterController {
     async scan(req: Request, res: Response) {
         this.#assertEnabled(req);
         const folder = await this.#folderFor(req, bodyRecord(req), 'write');
-        await this.services.fileMetadata.queueScan(folder);
+        await this.services.fileMetadata.queueScan(
+            folder,
+            handlerDepthOf(this.#actor(req)),
+        );
         res.json({ queued: true });
     }
 

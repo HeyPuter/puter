@@ -27,7 +27,17 @@ export const FILE_METADATA_SCAN_TASK = 'fileMetadata.scan';
 export interface FileMetadataScanPayload {
     /** The folder to walk, or a single file. */
     rootUid: string;
+    /** Events handler runs that led to the scan; see `Actor.handlerDepth`. */
+    handlerDepth?: number;
 }
+
+export const scanPayload = (
+    rootUid: string,
+    handlerDepth = 0,
+): FileMetadataScanPayload => ({
+    rootUid,
+    ...(handlerDepth > 0 ? { handlerDepth } : {}),
+});
 
 /**
  * Names of the files a scan reads; it passes over others, unless they hold what

@@ -54,7 +54,10 @@ describe('file library', () => {
     };
 
     const env = useBenchEnv({
-        config: { fileLibrary: { metadata: true } } as never,
+        config: {
+            events: { enabled: true },
+            fileLibrary: { metadata: true },
+        } as never,
         seed,
     });
 
@@ -93,5 +96,23 @@ describe('file library', () => {
         });
         // It's indexed just after, which counts too.
         await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    // Last, as the subscription stays.
+    let watching: Promise<unknown> | undefined;
+    env.scenario('tag 20 files while watching something else', async () => {
+        const { auth, events } = env.server.services;
+        watching ??= auth.authenticate(env.users.user.token).then(({ actor }) =>
+            events.subscribe(actor!, 'bench-socket', {
+                subject: 'kv:unrelated',
+            }),
+        );
+        await watching;
+        await env.request('/fs/metadata/set', {
+            json: {
+                paths: Array.from({ length: 20 }, (_, i) => photo(i + 1)),
+                changes: { note: `run ${run++}` },
+            },
+        });
     });
 });

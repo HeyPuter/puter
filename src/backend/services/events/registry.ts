@@ -474,6 +474,17 @@ export const PUBLIC_SUBJECTS = [
         project: fsProject('remove'),
     },
     {
+        family: 'fs',
+        subject: 'fs:*:meta',
+        internal: ['fs.metadata.updated'],
+        mode: 'list',
+        tokens: fsTokens,
+        matchOn: fsMatchOn,
+        matchSeparator: '/',
+        matchScope: relativeTo,
+        project: fsProject('meta'),
+    },
+    {
         family: 'kv',
         subject: 'kv:*',
         internal: ['kv.mutated'],
@@ -515,10 +526,6 @@ export const UNPUBLISHED_INTERNAL_EVENTS = [
     {
         event: 'fs.purge.files',
         reason: 'Asks extensions to drop what they derived from files of an account being deleted; nobody is left to subscribe.',
-    },
-    {
-        event: 'fs.metadata.updated',
-        reason: 'The file itself is unchanged, and no subject names its metadata yet.',
     },
     {
         event: 'fs.read.file',

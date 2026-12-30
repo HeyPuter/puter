@@ -1,7 +1,10 @@
+import { Context } from '@heyputer/backend/src/core';
+import { handlerDepthOf } from '@heyputer/backend/src/core/actor.js';
 import { extension } from '@heyputer/backend/src/extensions';
 import {
     FILE_METADATA_SCAN_TASK,
     SCANNED_FILE_NAME,
+    scanPayload,
     type FileMetadataScanPayload,
 } from '@heyputer/backend/src/services/fileMetadata/scanTask.js';
 import {
@@ -65,6 +68,8 @@ interface FileToRead {
 }
 
 interface ScanState extends PostponedState {
+    /** When the scan began, in seconds as entries have it. */
+    startedAt?: number;
     path?: string;
     cursor?: string;
     /** The path of the last file read of the page at `cursor`. */
@@ -72,15 +77,27 @@ interface ScanState extends PostponedState {
 }
 
 /**
+ * A photo to read, and how many events handler runs led to its being written
+ * (see `Actor.handlerDepth`). Kept with it, as whatever request is around by
+ * the time it is read may be anyone's.
+ */
+interface WaitingPhoto {
+    entry: FSEntry;
+    handlerDepth: number;
+}
+
+const currentHandlerDepth = () => handlerDepthOf(Context.get('actor'));
+
+/**
  * Fills in what a photo says about itself (XMP, IPTC, EXIF) once it is written,
  * for owners with a library. Files are only read, never changed.
  */
 export class PhotoMetadataService extends PuterService {
     /** The newest row of each file waiting, oldest first. */
-    #waiting = new Map<string, FSEntry>();
+    #waiting = new Map<string, WaitingPhoto>();
     #running = new Map<string, Promise<void>>();
     /** Copies to look at soon; true to read them whatever they were given. */
-    #copies = new Map<string, { copy: FSEntry; sourceIsBusy: boolean }>();
+    #copies = new Map<string, WaitingPhoto & { sourceIsBusy: boolean }>();
     #copyTimer: NodeJS.Timeout | null = null;
     #stopped = false;
     #reported = new BoundedTtlMap<string, true>({
@@ -92,7 +109,7 @@ export class PhotoMetadataService extends PuterService {
         if (!fileLibrarySwitches(this.config).metadata) return;
         this.services.backgroundTasks.register(FILE_METADATA_SCAN_TASK, {
             run: (payload, ctx) =>
-                this.#scan((payload as FileMetadataScanPayload).rootUid, ctx),
+                this.#scan(payload as FileMetadataScanPayload, ctx),
         });
         this.clients.event.on('fs.create.file', (_key, { entry }) =>
             this.#noteCreated(entry),
@@ -109,17 +126,14 @@ export class PhotoMetadataService extends PuterService {
     override async onServerShutdown(): Promise<void> {
         this.#stopped = true;
         if (this.#copyTimer) clearTimeout(this.#copyTimer);
-        const waiting = [
-            ...this.#waiting.values(),
-            ...[...this.#copies.values()].map(({ copy }) => copy),
-        ];
+        const waiting = [...this.#waiting.values(), ...this.#copies.values()];
         this.#waiting.clear();
         this.#copies.clear();
         await settleWithin(
             Promise.all([
                 ...this.#running.values(),
-                runWithConcurrencyLimitSettled(waiting, 16, (entry) =>
-                    this.#defer(entry),
+                runWithConcurrencyLimitSettled(waiting, 16, (photo) =>
+                    this.#defer(photo),
                 ),
             ]),
             SHUTDOWN_WAIT_MS,
@@ -137,14 +151,14 @@ export class PhotoMetadataService extends PuterService {
     async #noteCreated(entry: FSEntry): Promise<void> {
         if (!isFileNamed(entry, SCANNED_FILE_NAME)) return;
         if (!(await this.services.fileSearch.hasLibrary(entry.userId))) return;
-        await this.#enqueue(entry);
+        await this.#enqueue({ entry, handlerDepth: currentHandlerDepth() });
     }
 
     async #noteOverwritten(entry: FSEntry): Promise<void> {
         if (!hasOwnBytes(entry)) return;
         if (!(await this.services.fileSearch.hasLibrary(entry.userId))) return;
         if ((await this.#toRead([entry])).length > 0) {
-            await this.#enqueue(entry);
+            await this.#enqueue({ entry, handlerDepth: currentHandlerDepth() });
         }
     }
 
@@ -179,11 +193,12 @@ export class PhotoMetadataService extends PuterService {
             this.#waiting.has(source.uuid) || this.#running.has(source.uuid);
         if (!sourceIsBusy && !isFileNamed(copy, SCANNED_FILE_NAME)) return;
         if (!(await this.services.fileSearch.hasLibrary(copy.userId))) return;
+        const photo = { entry: copy, handlerDepth: currentHandlerDepth() };
         if (this.#stopped || this.#copies.size >= MAX_COPIES_WAITING) {
-            await this.#defer(copy, RETRY_DELAY_MS);
+            await this.#defer(photo, RETRY_DELAY_MS);
             return;
         }
-        this.#copies.set(copy.uuid, { copy, sourceIsBusy });
+        this.#copies.set(copy.uuid, { ...photo, sourceIsBusy });
         this.#copyTimer ??= setTimeout(
             () => void this.#checkCopies(),
             COPY_CHECK_MS,
@@ -198,86 +213,90 @@ export class PhotoMetadataService extends PuterService {
         if (copies.length === 0) return;
         try {
             const rows = await this.stores.fileMetadata.getRows(
-                copies.map(({ copy }) => copy.id),
+                copies.map(({ entry }) => entry.id),
                 { primary: true },
             );
             const unread = await runWithConcurrencyLimit(
                 copies,
                 SCAN_BATCH,
-                async ({ copy, sourceIsBusy }) =>
+                async ({ entry, sourceIsBusy }) =>
                     sourceIsBusy ||
                     this.services.fileMetadata.isUnread({
-                        ...copy,
-                        contentKey: rows.get(copy.id)?.contentKey ?? null,
+                        ...entry,
+                        contentKey: rows.get(entry.id)?.contentKey ?? null,
                     }),
             );
-            for (const [index, { copy }] of copies.entries()) {
-                if (unread[index]) await this.#enqueue(copy);
+            for (const [index, { entry, handlerDepth }] of copies.entries()) {
+                if (unread[index]) await this.#enqueue({ entry, handlerDepth });
             }
         } catch (err) {
             console.warn('[photo-metadata] copies left unread', err);
         }
     }
 
-    async #enqueue(entry: FSEntry): Promise<void> {
+    async #enqueue(photo: WaitingPhoto): Promise<void> {
+        const { uuid } = photo.entry;
         const full =
-            this.#waiting.size >= MAX_WAITING && !this.#waiting.has(entry.uuid);
+            this.#waiting.size >= MAX_WAITING && !this.#waiting.has(uuid);
         if (this.#stopped || full) {
-            await this.#defer(entry);
+            await this.#defer(photo);
             return;
         }
-        this.#waiting.set(entry.uuid, entry);
+        this.#waiting.set(uuid, photo);
         this.#startWaiting();
     }
 
     #startWaiting(): void {
-        for (const [uuid, entry] of this.#waiting) {
+        for (const [uuid, photo] of this.#waiting) {
             if (this.#running.size >= EXTRACTIONS_AT_ONCE) return;
             // Written again while being read: its turn comes after.
             if (this.#running.has(uuid)) continue;
             this.#waiting.delete(uuid);
-            this.#running.set(uuid, this.#runOne(entry));
+            this.#running.set(uuid, this.#runOne(photo));
         }
     }
 
-    async #runOne(entry: FSEntry): Promise<void> {
+    async #runOne(photo: WaitingPhoto): Promise<void> {
+        const { uuid } = photo.entry;
         try {
-            await this.#extract(entry);
+            await this.#extract(photo);
         } catch (err) {
-            console.warn(`[photo-metadata] will retry ${entry.uuid}`, err);
+            console.warn(`[photo-metadata] will retry ${uuid}`, err);
             try {
-                await this.#defer(entry, RETRY_DELAY_MS);
+                await this.#defer(photo, RETRY_DELAY_MS);
             } catch (deferErr) {
-                console.warn(
-                    `[photo-metadata] gave up on ${entry.uuid}`,
-                    deferErr,
-                );
+                console.warn(`[photo-metadata] gave up on ${uuid}`, deferErr);
             }
         } finally {
-            this.#running.delete(entry.uuid);
+            this.#running.delete(uuid);
             this.#startWaiting();
         }
     }
 
     /** The scan task takes a single file as its root too. */
-    async #defer(entry: FSEntry, delayMs = 0): Promise<void> {
-        const payload: FileMetadataScanPayload = { rootUid: entry.uuid };
+    async #defer(
+        { entry, handlerDepth }: WaitingPhoto,
+        delayMs = 0,
+    ): Promise<void> {
         await this.services.backgroundTasks.invoke(
             FILE_METADATA_SCAN_TASK,
             entry.uuid,
-            payload,
+            scanPayload(entry.uuid, handlerDepth),
             { delayMs },
         );
     }
 
     /** `#extract`, unless the file still has the bytes it was read from. */
-    async #extractUnread({ entry, contentKey }: FileToRead): Promise<void> {
+    async #extractUnread(
+        { entry, contentKey }: FileToRead,
+        handlerDepth: number,
+    ): Promise<void> {
         const { fileMetadata } = this.services;
         if (
             contentKey === null ||
             (await fileMetadata.isUnread({ ...entry, contentKey }))
         ) {
-            await this.#extract(entry);
+            await this.#extract({ entry, handlerDepth });
         }
     }
 
@@ -286,7 +305,7 @@ export class PhotoMetadataService extends PuterService {
      * and what isn't one only that it was read, so what an overwritten file
      * said is gone.
      */
-    async #extract(entry: FSEntry): Promise<void> {
+    async #extract({ entry, handlerDepth }: WaitingPhoto): Promise<void> {
         const found = await this.#readEmbedded(entry);
         if (!found) return;
         // Refused if the file was overwritten meanwhile; that write has an
@@ -295,6 +314,7 @@ export class PhotoMetadataService extends PuterService {
             entry,
             found.embedded,
             found.etag,
+            handlerDepth,
         );
     }
 
@@ -384,7 +404,10 @@ export class PhotoMetadataService extends PuterService {
 
     // -- Files already there ----------------------------------------------
 
-    async #scan(rootUid: string, ctx: JobRunContext): Promise<void> {
+    async #scan(
+        { rootUid, handlerDepth = 0 }: FileMetadataScanPayload,
+        ctx: JobRunContext,
+    ): Promise<void> {
         const root =
             await this.stores.fsEntry.getEntryByUuidFromPrimary(rootUid);
         if (!root) return;
@@ -394,8 +417,9 @@ export class PhotoMetadataService extends PuterService {
             await this.#putOff(root, state, ctx, 'not on for its owner here');
             return;
         }
-        if (root.isDir) await this.#scanFolder(root, state, ctx);
-        else await this.#scanFile(root, state, ctx);
+        const photo = { entry: root, handlerDepth };
+        if (root.isDir) await this.#scanFolder(photo, state, ctx);
+        else await this.#scanFile(photo, state, ctx);
     }
 
     async #putOff(
@@ -409,31 +433,36 @@ export class PhotoMetadataService extends PuterService {
     }
 
     async #scanFile(
-        entry: FSEntry,
+        photo: WaitingPhoto,
         state: ScanState,
         ctx: JobRunContext,
     ): Promise<void> {
-        const [file] = await this.#toRead([entry]);
+        const [file] = await this.#toRead([photo.entry]);
         if (!file) return;
         try {
-            await this.#extractUnread(file);
+            await this.#extractUnread(file, photo.handlerDepth);
         } catch (err) {
-            await this.#putOff(entry, state, ctx, err);
+            await this.#putOff(photo.entry, state, ctx, err);
         }
     }
 
     async #scanFolder(
-        root: FSEntry,
+        { entry: root, handlerDepth }: WaitingPhoto,
         state: ScanState,
         ctx: JobRunContext,
     ): Promise<void> {
+        const { startedAt = Math.floor(Date.now() / 1000) } = state;
         // A folder renamed since the last run starts over: the cursor is a path.
         let at: ScanState =
             state.path === root.path
-                ? state
-                : { path: root.path, putOffSince: state.putOffSince };
+                ? { ...state, startedAt }
+                : {
+                      startedAt,
+                      path: root.path,
+                      putOffSince: state.putOffSince,
+                  };
         const reached = async (cursor?: string, after?: string) => {
-            at = { path: root.path, cursor, after };
+            at = { startedAt, path: root.path, cursor, after };
             await ctx.saveState(at);
         };
         let failures = 0;
@@ -441,13 +470,16 @@ export class PhotoMetadataService extends PuterService {
         const read = async (file: FileToRead) => {
             ctx.signal.throwIfAborted();
             try {
-                await this.#extractUnread(file);
+                await this.#extractUnread(file, handlerDepth);
                 failures = 0;
             } catch (err) {
                 failures += 1;
                 isStorageDown ||= failures >= SCAN_MAX_FAILURES;
                 if (isStorageDown) throw err;
-                await this.#defer(file.entry, RETRY_DELAY_MS);
+                await this.#defer(
+                    { entry: file.entry, handlerDepth },
+                    RETRY_DELAY_MS,
+                );
             }
         };
         do {
@@ -456,7 +488,13 @@ export class PhotoMetadataService extends PuterService {
             // The page is read again if that file is no longer there.
             const done =
                 page.entries.findIndex(({ path }) => path === at.after) + 1;
-            const files = await this.#toRead(page.entries.slice(done));
+            // Newer ones are read on their own. A scan that took them in might
+            // never end, when something adds a photo for each one read.
+            const files = await this.#toRead(
+                page.entries
+                    .slice(done)
+                    .filter(({ created }) => (created ?? 0) <= startedAt),
+            );
             for (let i = 0; i < files.length; i += SCAN_BATCH) {
                 const batch = files.slice(i, i + SCAN_BATCH);
                 try {

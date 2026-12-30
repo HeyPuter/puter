@@ -6773,6 +6773,9 @@ export class FSService extends PuterService {
      *
      * `ancestors` lets a caller that already knows the chain supply it instead
      * of walking from each entry's path.
+     *
+     * `byServer` marks a change Puter made on its own, so nothing is taken from
+     * the current request.
      */
     #dispatchEvents(
         key: EventKey,
@@ -6780,22 +6783,25 @@ export class FSService extends PuterService {
         options: {
             movedFrom?: { path: string };
             ancestors?: (entry: FSEntry) => Promise<AncestorChain>;
+            byServer?: { handlerDepth: number };
         } = {},
     ): void {
         const events = this.services.events;
         if (!events?.enabled) return;
         const batch = Array.isArray(entries) ? entries : [entries];
         if (batch.length === 0) return;
-        const { movedFrom } = options;
+        const { movedFrom, byServer } = options;
         const fsEntry = this.stores.fsEntry;
         const ancestors =
             options.ancestors ??
             ((entry: FSEntry) => fsEntry.getAncestorChain(entry.path));
-        const actor = Context.get('actor') as Actor | undefined;
+        const actor = byServer
+            ? undefined
+            : (Context.get('actor') as Actor | undefined);
         // Puter filing into the account still carries the chain depth of
         // whatever caused it.
-        const writerId = actingUserId();
-        const handlerDepth = handlerDepthOf(actor);
+        const writerId = byServer ? undefined : actingUserId();
+        const handlerDepth = byServer?.handlerDepth ?? handlerDepthOf(actor);
         const viaWorker = viaWorkerOf(actor);
         const movedFromChain = movedFrom && {
             path: movedFrom.path,
@@ -6828,6 +6834,30 @@ export class FSService extends PuterService {
                 console.warn('[fs] event dispatch failed', err);
             }
         })();
+    }
+
+    /**
+     * Publish that the metadata of `entries` changed, as a write would be.
+     * `byServer` is for what was read from the files themselves.
+     */
+    publishMetadataChange(
+        entries: FSEntry[],
+        { byServer }: { byServer?: { handlerDepth: number } } = {},
+    ): void {
+        // Many files are often changed at once; their folder is read once.
+        const above = new Map<string, () => Promise<AncestorChain>>();
+        this.#dispatchEvents('fs.metadata.updated', entries, {
+            byServer,
+            ancestors: async (entry) => {
+                const folder = pathPosix.dirname(entry.path);
+                const chain = above.get(folder) ?? this.#memoizedChain(folder);
+                above.set(folder, chain);
+                return [
+                    { uid: entry.uid, path: entry.path },
+                    ...(await chain()),
+                ];
+            },
+        });
     }
 
     /**

@@ -12,6 +12,8 @@ Any file or folder can hold any field, so there is nothing to declare first. A f
 
 You need write access to each file. Metadata is stored by Puter next to the file, so setting it does not change the file's contents. A downloaded original still contains whatever metadata is inside the file, including values you changed or cleared here.
 
+To react when metadata changes, [subscribe to `meta` events](/Events/subjects/#watching-metadata).
+
 ## Syntax
 
 ```js
@@ -117,3 +119,68 @@ const items = await puter.fs.setMetadata(['harbour.jpg', 'hill.jpg'], {
 });
 const failed = items.filter((item) => item.error);
 ```
+
+### Change everything that matches
+
+To change every file with some value, such as renaming a tag, find them all with [`search()`](/FS/search/) first and then change up to 500 at a time. As the search is over by then, it doesn't matter that changed files stop matching it.
+
+```js
+// Waits while a rate limit is reached.
+const patiently = async (call) => {
+    for (;;) {
+        try {
+            return await call();
+        } catch (error) {
+            if (error.code !== 'too_many_requests') throw error;
+            await new Promise((resolve) => setTimeout(resolve, 15_000));
+        }
+    }
+};
+
+const renameTag = async (path, from, to) => {
+    const uids = [];
+    let page;
+    do {
+        const cursor = page?.cursor;
+        page = await patiently(() => puter.fs.search({
+            path,
+            where: { tags: from },
+            customMetadata: true,
+            limit: 200,
+            // Files edited meanwhile move to the end, which is still to come.
+            sortBy: 'modified',
+            sortOrder: 'asc',
+            cursor,
+        }));
+        for (const { uid, customMetadata } of page.items) {
+            // The search finds `Boats` for `boats` as well.
+            if (customMetadata?.tags?.includes(from)) uids.push(uid);
+        }
+    } while (page.cursor);
+
+    const failed = [];
+    for (let i = 0; i < uids.length; i += 500) {
+        const items = await patiently(() => puter.fs.setMetadata({
+            uid: uids.slice(i, i + 500),
+            changes: { tags: { add: [to], remove: [from] } },
+        }));
+        failed.push(...items.filter((item) => item.error));
+    }
+    return { found: uids.length, failed, indexing: page.indexing };
+};
+
+const result = await renameTag('photos', 'boats', 'ships');
+puter.print(`Renamed on ${result.found - result.failed.length} files`);
+```
+
+If it stops halfway, or `indexing` is `true` because some files may not have been found yet, run it again. It only changes what still has the old tag. Another spelling of the tag, such as `Boats`, is a change of its own. For any other field, search for the old value and set the new one, such as `where: { city: 'Valencia' }` and `{ city: 'Porto' }`.
+
+Each user can make this many calls a minute in your app:
+
+| | Paid | Free | Anonymous |
+| --- | --- | --- | --- |
+| `search()` | 300 | 150 | 60 |
+| Files found, at 200 a page | 60,000 | 30,000 | 12,000 |
+| `setMetadata()`, counted together with moves, renames and deletes | 1,200 | 900 | 600 |
+
+See [rate limits](/rate-limits-and-quotas/#filesystem) for the hourly limit on changes.
