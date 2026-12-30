@@ -487,48 +487,6 @@ const examples = [
                 source: '/playground/examples/fs-large-directory-total.html',
             },
             {
-                title: 'Set metadata on a file',
-                description: 'Give a file a title and tags with Puter.js filesystem API. Run and modify this example in your browser.',
-                slug: 'fs-set-metadata',
-                source: '/playground/examples/fs-set-metadata.html',
-            },
-            {
-                title: 'Read the metadata of a file',
-                description: 'Read metadata values with Puter.js filesystem API. Run and modify this example in your browser.',
-                slug: 'fs-get-metadata',
-                source: '/playground/examples/fs-get-metadata.html',
-            },
-            {
-                title: 'Read the metadata of existing images',
-                description: 'Scan a folder of images for their metadata with Puter.js filesystem API. Run and modify this example in your browser.',
-                slug: 'fs-scan-metadata',
-                source: '/playground/examples/fs-scan-metadata.html',
-            },
-            {
-                title: 'Search files',
-                description: 'Search files by name and metadata with Puter.js filesystem API. Run and modify this example in your browser.',
-                slug: 'fs-search',
-                source: '/playground/examples/fs-search.html',
-            },
-            {
-                title: 'Count search matches',
-                description: 'Count search matches by metadata value with Puter.js filesystem API. Run and modify this example in your browser.',
-                slug: 'fs-search-counts',
-                source: '/playground/examples/fs-search-counts.html',
-            },
-            {
-                title: 'List the versions of a file',
-                description: 'List the earlier versions of a file with Puter.js filesystem API. Run and modify this example in your browser.',
-                slug: 'fs-list-versions',
-                source: '/playground/examples/fs-list-versions.html',
-            },
-            {
-                title: 'Restore an earlier version of a file',
-                description: 'Restore an earlier version of a file with Puter.js filesystem API. Run and modify this example in your browser.',
-                slug: 'fs-restore-version',
-                source: '/playground/examples/fs-restore-version.html',
-            },
-            {
                 title: 'Share a file',
                 description: 'Share a file with another user using Puter.js filesystem API. Run and experiment with this sharing example in the playground.',
                 slug: 'fs-share',

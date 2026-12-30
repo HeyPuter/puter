@@ -300,19 +300,12 @@ These cloud storage features are supported out of the box when using Puter.js:
 - **[`puter.fs.read()`](/FS/read/)** - Read data from a file
 - **[`puter.fs.upload()`](/FS/upload/)** - Upload a file from the local system
 - **[`puter.fs.readdir()`](/FS/readdir/)** - List contents of a directory
-- **[`puter.fs.search()`](/FS/search/)** - Search files by name and metadata
-- **[`puter.fs.searchCounts()`](/FS/searchCounts/)** - Count the matches of a search by field value
 - **[`puter.fs.mkdir()`](/FS/mkdir/)** - Create a directory
 - **[`puter.fs.delete()`](/FS/delete/)** - Delete a file or directory
 - **[`puter.fs.stat()`](/FS/stat/)** - Get information about a file or directory
 - **[`puter.fs.rename()`](/FS/rename/)** - Rename a file or directory
 - **[`puter.fs.move()`](/FS/move/)** - Move a file or directory
 - **[`puter.fs.copy()`](/FS/copy/)** - Copy a file or directory
-- **[`puter.fs.setMetadata()`](/FS/setMetadata/)** - Set metadata such as a title or tags
-- **[`puter.fs.getMetadata()`](/FS/getMetadata/)** - Read the metadata of a file
-- **[`puter.fs.scanMetadata()`](/FS/scanMetadata/)** - Read the metadata inside existing images
-- **[`puter.fs.listVersions()`](/FS/listVersions/)** - List the earlier versions of a file
-- **[`puter.fs.restoreVersion()`](/FS/restoreVersion/)** - Make an earlier version current
 - **[`puter.fs.getReadURL()`](/FS/getReadURL/)** - Generate a URL that can be used to read a file
 - **[`puter.fs.revokeReadURL()`](/FS/revokeReadURL/)** - Revoke a URL created by `getReadURL()`
 - **[`puter.fs.share()`](/FS/share/)** - Give another user access to a file or directory
@@ -338,8 +331,6 @@ You can see various Puter.js Cloud Storage features in action from the following
   - [Create a directory with deduplication](/playground/fs-mkdir-dedupe/)
   - [Create a directory with missing parent directories](/playground/fs-mkdir-create-missing-parents/)
 - [Read Directory](/playground/fs-readdir/)
-- [Search](/playground/fs-search/)
-- [Count search matches](/playground/fs-search-counts/)
 - [Rename](/playground/fs-rename/)
 - [Copy File/Directory](/playground/fs-copy/)
 - Move
@@ -350,13 +341,6 @@ You can see various Puter.js Cloud Storage features in action from the following
   - [Delete a file](/playground/fs-delete/)
   - [Delete a directory](/playground/fs-delete-directory/)
 - [Upload](/playground/fs-upload/)
-- Metadata
-  - [Set metadata](/playground/fs-set-metadata/)
-  - [Read metadata](/playground/fs-get-metadata/)
-  - [Read the metadata of existing images](/playground/fs-scan-metadata/)
-- Versions
-  - [List versions](/playground/fs-list-versions/)
-  - [Restore a version](/playground/fs-restore-version/)
 
 ## Tutorials
 

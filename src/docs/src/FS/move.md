@@ -6,8 +6,6 @@ platforms: [websites, apps, nodejs, workers]
 
 Moves a file or a directory from one location to another.
 
-A moved file keeps its earlier versions. Anyone with write access to the destination can read them with [`listVersions()`](/FS/listVersions/) and [`read()`](/FS/read/).
-
 ## Syntax
 
 ```js

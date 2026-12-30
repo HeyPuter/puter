@@ -22,7 +22,6 @@ A `Promise` that resolves to a [`SpaceInfo`](/Objects/spaceinfo/) object with th
 
 - `capacity` (Number): The total storage capacity available to the user, in bytes.
 - `used` (Number): The amount of storage the user has used, in bytes.
-- `versions` (Number): How much of `used` is [earlier versions](/FS/listVersions/) of files, in bytes. Only included where versions are kept.
 
 ## Examples
 
