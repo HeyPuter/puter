@@ -289,14 +289,16 @@ export class FileVersionService extends PuterService {
         } while (after !== undefined && (own === -1 || !versions[own + 1]));
         if (own === -1) throw new Error(`version ${versionId} is not listed`);
         return {
-            replaced: versions.slice(own || 1, own + 2).map((version) => ({
-                entryId: entry.id,
-                entryUuid: entry.uuid,
-                versionId: version.versionId,
-                size: version.size,
-                userId: null,
-                isEarlier: true,
-            })),
+            replaced: versions.slice(own || 1, own + 2).map(
+                (version): StoredVersion => ({
+                    entryId: entry.id,
+                    entryUuid: entry.uuid,
+                    versionId: version.versionId,
+                    size: version.size,
+                    userId: null,
+                    isEarlier: true,
+                }),
+            ),
             listed: { versions, more: after !== undefined, listedAt },
         };
     }

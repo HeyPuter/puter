@@ -154,7 +154,10 @@ export class VersionsController extends PuterController {
             });
         }
         res.json(
-            await this.services.versionHistory.setKept(this.#account(), keep),
+            await this.services.versionHistory.setKept(
+                this.#account(),
+                keep as number | null,
+            ),
         );
     }
 
