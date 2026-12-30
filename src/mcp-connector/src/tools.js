@@ -806,7 +806,8 @@ export const TOOLS = [
         description:
             'Call a deployed Puter Worker over HTTP as the authenticated user, automatically attaching ' +
             "the Puter auth header so the worker can act on the caller's resources via `user.puter`. " +
-            'Use this to invoke or test a worker endpoint. Equivalent to PuterJS puter.workers.exec(url, options).',
+            'Use this to invoke or test a worker endpoint. Equivalent to PuterJS puter.workers.exec(url, options), ' +
+            'except that redirects are not followed: the result names the target instead.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -830,12 +831,19 @@ export const TOOLS = [
         },
         async handler(puter, { url, method = 'GET', headers, body }) {
             assertWorkerUrl(url);
-            const init = { method };
+            // Following a redirect would carry the auth header to its target.
+            const init = { method, redirect: 'manual' };
             if (headers) init.headers = headers;
             if (body != null && method !== 'GET' && method !== 'HEAD') init.body = body;
             const resp = await puter.workers.exec(url, init);
-            const text = await resp.text();
-            return { _meta: { status: resp.status, content_type: resp.headers.get('content-type') }, text };
+            let text = await resp.text();
+            const _meta = { status: resp.status, content_type: resp.headers.get('content-type') };
+            const location = resp.headers.get('location');
+            if (location && resp.status >= 300 && resp.status < 400) {
+                _meta.location = location;
+                text = `HTTP ${resp.status} redirect to ${location} (not followed).`;
+            }
+            return { _meta, text };
         },
     },
     {
