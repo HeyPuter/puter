@@ -308,14 +308,11 @@ export class VersionHistoryService extends PuterService {
             );
             if (ids.length === 0) break;
             after = ids.at(-1)!;
-            const found = await this.stores.fsEntry.getEntriesByIds(ids);
-            // As the primary has them: one can have moved to another account.
-            const entries =
-                await this.stores.fsEntry.getEntriesByUuidsFromPrimary(
-                    [...found.values()].map(({ uuid }) => uuid),
-                );
+            const entries = await this.stores.fsEntry.getEntriesByIds(ids);
             const trimmed = await runWithConcurrencyLimitSettled(
-                entries.filter(({ userId }) => userId === ownerId),
+                [...entries.values()].filter(
+                    ({ userId }) => userId === ownerId,
+                ),
                 TRIM_CONCURRENCY,
                 (entry) => this.services.fileVersion.trim(entry, keep, signal),
             );

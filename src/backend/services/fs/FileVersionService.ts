@@ -431,8 +431,8 @@ export class FileVersionService extends PuterService {
      */
     async #deleteSurplus(trims: Array<Required<Trim>>): Promise<void> {
         // One without a current version was deleted itself.
-        const files = trims.filter(
-            ({ listed }) => listed.versions[0]?.isCurrent,
+        const files = await this.#stillOwned(
+            trims.filter(({ listed }) => listed.versions[0]?.isCurrent),
         );
         if (files.length === 0) return;
         const byKey = new Map(files.map((file) => [file.entry.uuid, file]));
@@ -486,6 +486,30 @@ export class FileVersionService extends PuterService {
         if (failed > 0) {
             throw new Error(`${failed} versions could not be deleted`);
         }
+    }
+
+    /**
+     * Without those that have moved to another account, which can keep more,
+     * and has them looked at itself.
+     */
+    async #stillOwned(trims: Array<Required<Trim>>): Promise<typeof trims> {
+        if (
+            trims.every(
+                ({ listed, keep }) =>
+                    surplusOf(listed.versions, keep).length === 0,
+            )
+        ) {
+            return trims;
+        }
+        const entries = await this.stores.fsEntry.getEntriesByUuidsFromPrimary(
+            trims.map(({ entry }) => entry.uuid),
+        );
+        const owners = new Map(
+            entries.map(({ uuid, userId }) => [uuid, userId]),
+        );
+        return trims.filter(
+            ({ entry }) => owners.get(entry.uuid) === entry.userId,
+        );
     }
 
     /**

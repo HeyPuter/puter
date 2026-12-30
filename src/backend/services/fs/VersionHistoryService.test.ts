@@ -414,13 +414,13 @@ describe('VersionHistoryService', () => {
             await history().setKept(to.id, 1000);
             const entry = await writeAll(from, ['1', '2', '3']);
             await history().setKept(from.id, 0);
-            const { fsEntry } = server.stores;
-            const getEntries = fsEntry.getEntriesByIds.bind(fsEntry);
+            const { s3Object } = server.stores;
+            const list = s3Object.listObjectVersions.bind(s3Object);
             let hasMoved = false;
-            vi.spyOn(fsEntry, 'getEntriesByIds').mockImplementation(
-                async (ids) => {
-                    const found = await getEntries(ids);
-                    if (ids.includes(entry.id) && !hasMoved) {
+            vi.spyOn(s3Object, 'listObjectVersions').mockImplementation(
+                async (...args) => {
+                    const found = await list(...args);
+                    if (!hasMoved) {
                         hasMoved = true;
                         await moveTo(from, to, entry);
                     }
