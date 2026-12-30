@@ -1103,6 +1103,8 @@ An upload reserves its declared size, minus the size of any file it replaces, fr
 
 ### Earlier versions
 
+> **Availability.** Earlier versions are on for some accounts only.
+
 Each account decides how many [earlier versions](/FS/listVersions/) of its files are kept, under Version history on the Account page of the Puter dashboard. The setting covers every file the account owns, whoever writes to it.
 
 | Plan | Kept by default | At most |

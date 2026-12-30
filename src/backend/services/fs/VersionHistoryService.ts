@@ -19,6 +19,7 @@
 import { makeActor } from '../../core/actor.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import type { UserRow } from '../../stores/user/UserStore.js';
+import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
 import { fileLibraryFor, fileLibrarySwitches } from '../../util/fileLibrary.js';
 import { PostponeTask } from '../backgroundTasks/BackgroundTaskService.js';
@@ -43,6 +44,8 @@ export const PAID_MAX_KEPT = 1000;
 export const PLAN_CHANGE_GRACE_MS = 30 * 24 * 60 * 60_000;
 /** When to ask again for a plan that could not be looked up. */
 const UNKNOWN_PLAN_WAIT_MS = 60 * 60_000;
+/** Waits between attempts to hold an account's versions for a plan change. */
+export const PLAN_CHANGE_RETRIES_MS = [1_000, 10_000, 60_000];
 
 export const TRIM_TASK = 'fs.trim-versions';
 /** Files the clean-up of an account reads, and works on, at a time. */
@@ -62,6 +65,8 @@ interface Kept {
     keep: number;
     /** Set while more is kept than that: when it ends, in epoch ms. */
     until?: number;
+    /** That is for want of knowing the plan. */
+    isPlanUnknown?: boolean;
 }
 
 /**
@@ -70,6 +75,12 @@ interface Kept {
  * a task does for the files of an account whose number went down.
  */
 export class VersionHistoryService extends PuterService {
+    /** Accounts whose clean-up waits for their plan to be known. */
+    readonly #trimsQueued = new BoundedTtlMap<number, true>({
+        maxEntries: 10_000,
+        ttlMs: UNKNOWN_PLAN_WAIT_MS,
+    });
+
     override onServerStart(): void {
         if (!fileLibrarySwitches(this.config).versions) return;
         this.services.backgroundTasks.register(TRIM_TASK, {
@@ -100,7 +111,10 @@ export class VersionHistoryService extends PuterService {
         return new Map(
             await Promise.all(
                 ids.map(async (id) => {
-                    const { keep, until } = await this.#keptFor(owners.get(id));
+                    const { keep, until, isPlanUnknown } = await this.#keptFor(
+                        owners.get(id),
+                    );
+                    if (isPlanUnknown) void this.#trimOncePlanKnown(id);
                     return [id, until === undefined ? keep : Infinity] as const;
                 }),
             ),
@@ -161,6 +175,17 @@ export class VersionHistoryService extends PuterService {
         );
     }
 
+    /** What is written until then may be more than the plan keeps. */
+    async #trimOncePlanKnown(ownerId: number): Promise<void> {
+        if (!this.#trimsQueued.shouldEmit(ownerId)) return;
+        try {
+            await this.trimLater(ownerId, UNKNOWN_PLAN_WAIT_MS);
+        } catch (err) {
+            this.#trimsQueued.delete(ownerId);
+            console.warn('[fs] version clean-up not queued', err);
+        }
+    }
+
     async #requireUser(userId: number): Promise<UserRow> {
         const user = await this.stores.user.getById(userId);
         if (!user) {
@@ -174,12 +199,16 @@ export class VersionHistoryService extends PuterService {
     async #planOf(
         user: UserRow,
     ): Promise<{ byDefault: number; max: number; provisional: boolean }> {
-        const { policy, provisional } =
+        const { policy, provisional, unregistered } =
             await this.services.metering.getActorSubscriptionStatus(
                 makeActor({ user }),
             );
         return isFreeSubscription(policy.id)
-            ? { byDefault: 0, max: FREE_MAX_KEPT, provisional }
+            ? {
+                  byDefault: 0,
+                  max: FREE_MAX_KEPT,
+                  provisional: provisional || unregistered,
+              }
             : {
                   byDefault: PAID_DEFAULT,
                   max: PAID_MAX_KEPT,
@@ -204,7 +233,7 @@ export class VersionHistoryService extends PuterService {
         const graceEnds = Number(user.metadata?.[KEPT_UNTIL] ?? 0);
         if (graceEnds > now) return { keep, until: graceEnds };
         return provisional
-            ? { keep, until: now + UNKNOWN_PLAN_WAIT_MS }
+            ? { keep, until: now + UNKNOWN_PLAN_WAIT_MS, isPlanUnknown: true }
             : { keep };
     }
 
@@ -212,7 +241,7 @@ export class VersionHistoryService extends PuterService {
      * Whatever the change was: how much the account keeps now is looked up once
      * the time is over.
      */
-    async #onPlanChanged(userUuid: string): Promise<void> {
+    async #onPlanChanged(userUuid: string, attempt = 0): Promise<void> {
         try {
             const user = await this.stores.user.getByUuid(userUuid);
             if (
@@ -227,7 +256,15 @@ export class VersionHistoryService extends PuterService {
             });
             await this.trimLater(user.id, PLAN_CHANGE_GRACE_MS);
         } catch (err) {
-            console.error('[fs] versions not held for a plan change', err);
+            const retryMs = PLAN_CHANGE_RETRIES_MS[attempt];
+            if (retryMs === undefined) {
+                console.error('[fs] versions not held for a plan change', err);
+                return;
+            }
+            setTimeout(
+                () => void this.#onPlanChanged(userUuid, attempt + 1),
+                retryMs,
+            ).unref();
         }
     }
 
@@ -266,7 +303,15 @@ export class VersionHistoryService extends PuterService {
                     ({ userId }) => userId === ownerId,
                 ),
                 TRIM_CONCURRENCY,
-                (entry) => this.services.fileVersion.trim(entry, keep, signal),
+                async ({ uuid }) => {
+                    // It can have moved to another account while it waited.
+                    const entry =
+                        await this.stores.fsEntry.getEntryByUuidFromPrimary(
+                            uuid,
+                        );
+                    if (entry?.userId !== ownerId) return;
+                    await this.services.fileVersion.trim(entry, keep, signal);
+                },
             );
             for (const result of trimmed) {
                 if (result.status === 'fulfilled') continue;

@@ -37,7 +37,12 @@ import type { IConfig } from '../../types.js';
 import { generateDefaultFsentries } from '../../util/userProvisioning.js';
 import { RECORD_RETRY_MS } from './FileVersionService.js';
 import { REASSIGN_VERSIONS_TASK } from './FSService.js';
-import { PLAN_CHANGE_GRACE_MS, TRIM_TASK } from './VersionHistoryService.js';
+import { passTaskTime } from '../backgroundTasks/backgroundTasksTestUtil.js';
+import {
+    PLAN_CHANGE_GRACE_MS,
+    PLAN_CHANGE_RETRIES_MS,
+    TRIM_TASK,
+} from './VersionHistoryService.js';
 
 interface TestUser {
     id: number;
@@ -53,6 +58,8 @@ describe('VersionHistoryService', () => {
     const paying = new Set<string>();
     /** Set for a plan lookup that fails. */
     let lookupFails = false;
+    /** Set for a paid plan that this server doesn't have. */
+    let planIsMissing = false;
 
     beforeAll(async () => {
         server = await setupTestServer({
@@ -67,7 +74,8 @@ describe('VersionHistoryService', () => {
         });
         metering.registerSubscriptionResolver(({ user }) => {
             if (lookupFails) throw new Error('plans unreachable');
-            return paying.has(user.uuid) ? 'paid-test' : null;
+            if (!paying.has(user.uuid)) return null;
+            return planIsMissing ? 'paid-unknown' : 'paid-test';
         });
     });
     afterAll(async () => {
@@ -79,6 +87,7 @@ describe('VersionHistoryService', () => {
     afterEach(() => {
         bucket.uninstall();
         lookupFails = false;
+        planIsMissing = false;
         vi.useRealTimers();
         vi.restoreAllMocks();
     });
@@ -172,6 +181,18 @@ describe('VersionHistoryService', () => {
     const history = () => server.services.versionHistory;
     /** Tasks don't start by themselves on a test server. */
     const sweep = () => server.services.backgroundTasks.sweep(TRIM_TASK);
+    const sweepWhenDue = async () => {
+        await passTaskTime(server, { kind: TRIM_TASK });
+        await sweep();
+    };
+    const moveTo = async (from: TestUser, to: TestUser, source: FSEntry) => {
+        const destinationParent = (await server.stores.fsEntry.getEntryByPath(
+            `${to.home}/Documents`,
+        ))!;
+        await runWithContext({ actor: from.actor }, () =>
+            server.services.fs.move(from.id, { source, destinationParent }),
+        );
+    };
     const planChanged = async (user: TestUser, paid: boolean) => {
         if (paid) paying.add(user.uuid);
         else paying.delete(user.uuid);
@@ -387,6 +408,79 @@ describe('VersionHistoryService', () => {
             expect(stored(source)).toEqual(['4', '3', '2', '1']);
         });
 
+        it('are not deleted for a file that moves while the clean-up gets to it', async () => {
+            const from = await makeUser({ paid: true });
+            const to = await makeUser({ paid: true });
+            await history().setKept(to.id, 1000);
+            const entry = await writeAll(from, ['1', '2', '3']);
+            await history().setKept(from.id, 0);
+            const { fsEntry } = server.stores;
+            const getEntries = fsEntry.getEntriesByIds.bind(fsEntry);
+            let hasMoved = false;
+            vi.spyOn(fsEntry, 'getEntriesByIds').mockImplementation(
+                async (ids) => {
+                    const found = await getEntries(ids);
+                    if (ids.includes(entry.id) && !hasMoved) {
+                        hasMoved = true;
+                        await moveTo(from, to, entry);
+                    }
+                    return found;
+                },
+            );
+            await sweep();
+            expect(hasMoved).toBe(true);
+            expect(stored(entry)).toEqual(['3', '2', '1']);
+        });
+
+        it('are deleted by an id that no write can take over', async () => {
+            const user = await makeUser({ paid: true });
+            bucket.versioning = undefined;
+            await write(user, '1');
+            bucket.versioning = 'Enabled';
+            const entry = await writeAll(user, ['2', '3']);
+            expect(bucket.versionsOf(entry.uuid).at(-1)!.id).toBe('null');
+
+            bucket.versioning = 'Suspended';
+            await server.services.fileVersion.trim(entry, 0);
+            expect(stored(entry)).toEqual(['3', '1']);
+            expect(await usageOf(user)).toEqual({ used: 2, versions: 1 });
+
+            bucket.versioning = 'Enabled';
+            await server.services.fileVersion.trim(entry, 0);
+            expect(stored(entry)).toEqual(['3']);
+        });
+
+        it('stop counting when that could not be noted at first', async () => {
+            const user = await makeUser({ paid: true });
+            const entry = await writeAll(user, ['1', '22', '333']);
+            vi.useFakeTimers({ toFake: ['setTimeout'] });
+            const warn = vi.spyOn(console, 'warn').mockReturnValue();
+            const { fileVersion } = server.stores;
+            const forget = vi
+                .spyOn(fileVersion, 'forgetAllBut')
+                .mockRejectedValue(new Error('down'));
+            await write(user, '4444');
+            await vi.waitFor(() =>
+                expect(warn).toHaveBeenCalledWith(
+                    '[fs] earlier versions not deleted',
+                    expect.anything(),
+                ),
+            );
+            expect(stored(entry)).toEqual(['4444', '333', '22']);
+            forget.mockRestore();
+            const queued = vi.spyOn(history(), 'trimLater');
+            await vi.advanceTimersByTimeAsync(RECORD_RETRY_MS);
+            await vi.waitFor(() => expect(queued).toHaveBeenCalled());
+            await queued.mock.results[0]!.value;
+            // As after the wait it is queued with.
+            await server.clients.db.write(
+                'UPDATE `file_versions` SET `created_at` = `created_at` - 300000 WHERE `fsentry_id` = ?',
+                [entry.id],
+            );
+            await sweepWhenDue();
+            expect(await usageOf(user)).toEqual({ used: 9, versions: 5 });
+        });
+
         it('are deleted for the other files when one can’t be read', async () => {
             const user = await makeUser({ paid: true });
             vi.spyOn(console, 'warn').mockReturnValue();
@@ -484,6 +578,22 @@ describe('VersionHistoryService', () => {
             await expect(write(user, of(500))).rejects.toMatchObject({
                 legacyCode: 'storage_limit_reached',
             });
+        });
+
+        it('takes the first content of a file for the oldest', async () => {
+            const user = await makeUser({ paid: true });
+            // The ids are random, so one file could be right by chance.
+            const names = Array.from({ length: 8 }, (_, i) => `${i}.txt`);
+            const ids: number[] = [];
+            for (const name of names) {
+                const contents = [of(10), of(800), of(100)];
+                ids.push((await writeAll(user, contents, name)).id);
+            }
+            const surplus = await server.stores.fileVersion.getSurplusBytes(
+                ids,
+                2,
+            );
+            expect([...surplus.values()]).toEqual(ids.map(() => 10));
         });
 
         it('leaves room to restore one', async () => {
@@ -615,6 +725,62 @@ describe('VersionHistoryService', () => {
             await history().trimLater(user.id);
             await sweep();
             expect(stored(entry)).toEqual(['5', '4', '3', '2', '1']);
+        });
+
+        it('deletes nothing for a plan that isn’t registered', async () => {
+            const user = await makeUser({ paid: true });
+            await writeAll(user, ['1', '2']);
+            planIsMissing = true;
+            server.services.metering.subscriptionCache.clear();
+            const entry = await writeAll(user, ['3', '4', '5']);
+            await history().trimLater(user.id);
+            await sweep();
+            expect(stored(entry)).toEqual(['5', '4', '3', '2', '1']);
+        });
+
+        it('cleans up what a free account kept while its plan was unknown', async () => {
+            const user = await makeUser();
+            await write(user, '1');
+            lookupFails = true;
+            server.services.metering.subscriptionCache.clear();
+            vi.spyOn(console, 'warn').mockReturnValue();
+            vi.spyOn(console, 'error').mockReturnValue();
+            const queued = vi.spyOn(history(), 'trimLater');
+            const entry = await writeAll(user, ['22', '333']);
+            expect(stored(entry)).toEqual(['333', '22', '1']);
+            await vi.waitFor(() => expect(queued).toHaveBeenCalledOnce());
+            await queued.mock.results[0]!.value;
+
+            lookupFails = false;
+            server.services.metering.subscriptionCache.clear();
+            await sweepWhenDue();
+            expect(stored(entry)).toEqual(['333']);
+        });
+
+        it('keeps everything even if that can’t be noted at first', async () => {
+            const user = await makeUser({ paid: true });
+            await writeAll(user, ['1', '2', '3']);
+            vi.useFakeTimers({ toFake: ['setTimeout'] });
+            const asked = vi
+                .spyOn(server.stores.fileVersion, 'hasEarlier')
+                .mockRejectedValueOnce(new Error('down'))
+                .mockRejectedValueOnce(new Error('down'));
+            paying.delete(user.uuid);
+            server.services.metering.invalidateActorSubscription(user.uuid);
+            for (const [attempt, wait] of PLAN_CHANGE_RETRIES_MS.slice(
+                0,
+                2,
+            ).entries()) {
+                await vi.waitFor(() =>
+                    expect(asked).toHaveBeenCalledTimes(attempt + 1),
+                );
+                await vi.advanceTimersByTimeAsync(wait);
+            }
+            await vi.waitFor(async () =>
+                expect(
+                    (await history().getSettings(user.id)).keptUntil,
+                ).toBeDefined(),
+            );
         });
 
         it('does nothing for an account without earlier versions', async () => {

@@ -1193,6 +1193,19 @@ export class FSService extends PuterService {
             return await readPromise;
         };
 
+        const versioned = new Map<string, Promise<unknown>>();
+        const assertVersioned = ({ userId, bucket, bucketRegion }: FSEntry) => {
+            const key = JSON.stringify([userId, bucket, bucketRegion]);
+            const asked =
+                versioned.get(key) ??
+                this.services.fileVersion.assertVersioned(
+                    { userId, bucket, bucketRegion },
+                    { toWrite: true },
+                );
+            versioned.set(key, asked);
+            return asked;
+        };
+
         const results: WriteTargetResolutionResult[] = [];
         const overwrittenUids = new Set<string>();
         for (const input of inputs) {
@@ -1217,9 +1230,7 @@ export class FSService extends PuterService {
                     'versions',
                     existingEntry.userId,
                 );
-                await this.services.fileVersion.assertVersioned(existingEntry, {
-                    toWrite: true,
-                });
+                await assertVersioned(existingEntry);
                 // It is this file or none, so no other name will do.
                 normalizedInput = { ...normalizedInput, dedupeName: false };
             }

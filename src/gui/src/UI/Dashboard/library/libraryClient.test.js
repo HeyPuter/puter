@@ -180,6 +180,14 @@ describe('whether a file’s versions are kept', () => {
         expect(puter.fs.listVersions.mock.calls).toEqual([[{ uid: 'kept', limit: 1 }], [{ uid: 'lost', limit: 1 }], [{ uid: 'lost', limit: 1 }], [{ uid: 'theirs', limit: 1 }]]);
     });
 
+    it('is asked again for one without, as its owner can turn them on', async () => {
+        puter.fs.listVersions = vi.fn()
+            .mockRejectedValueOnce({ code: 'versions_unavailable' })
+            .mockResolvedValueOnce({ items: [] });
+        expect(await keepsVersions('off')).toBe(false);
+        expect(await keepsVersions('off')).toBe(true);
+    });
+
     it('is asked again once the account keeps another number', async () => {
         puter.fs.listVersions = vi.fn(async () => ({ items: [] }));
         await keepsVersions('mine');

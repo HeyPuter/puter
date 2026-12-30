@@ -181,8 +181,8 @@ export const listVersions = async (uid, { cursor, limit = 50 } = {}) => {
     }
 };
 
-/** Answers by uid, the last ones, until the account's own setting changes. */
-const versionsKept = new Map();
+/** The last files found to have versions, until the account's own setting changes. */
+const versionsKept = new Set();
 const MOST_ANSWERS_KEPT = 500;
 
 /**
@@ -193,18 +193,17 @@ const MOST_ANSWERS_KEPT = 500;
  * @returns {Promise<boolean>}
  */
 export const keepsVersions = async (uid) => {
-    if ( ! versionsKept.has(uid) ) {
-        let kept = true;
-        try {
-            await listVersions(uid, { limit: 1 });
-        } catch ( err ) {
-            if ( err?.code !== 'versions_unavailable' ) throw err;
-            kept = false;
-        }
-        if ( versionsKept.size >= MOST_ANSWERS_KEPT ) versionsKept.delete(versionsKept.keys().next().value);
-        versionsKept.set(uid, kept);
+    if ( versionsKept.has(uid) ) return true;
+    try {
+        await listVersions(uid, { limit: 1 });
+    } catch ( err ) {
+        // Not remembered: its owner can turn them on at any time.
+        if ( err?.code === 'versions_unavailable' ) return false;
+        throw err;
     }
-    return versionsKept.get(uid);
+    if ( versionsKept.size >= MOST_ANSWERS_KEPT ) versionsKept.delete(versionsKept.keys().next().value);
+    versionsKept.add(uid);
+    return true;
 };
 
 const versionSettings = async (init) => {
@@ -220,8 +219,8 @@ const versionSettings = async (init) => {
 };
 
 /**
- * How many earlier versions of each file the account keeps, and may keep: null
- * for all. `keptUntil` is set while there are more, in seconds.
+ * How many earlier versions of each file the account keeps, and may keep.
+ * `keptUntil` is set while there are more, in seconds.
  *
  * @returns {Promise<{ keep: number, maxKeep: number, keptUntil?: number }>}
  */

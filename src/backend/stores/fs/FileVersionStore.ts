@@ -105,7 +105,8 @@ export class FileVersionStore extends PuterStore {
                         row.userId,
                         row.size,
                         db.booleanValue(row.isEarlier),
-                        now,
+                        // Older than what replaced it, if that comes along.
+                        row.isEarlier ? now - 1 : now,
                         row.entryId,
                         row.entryUuid,
                     ],

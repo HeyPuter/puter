@@ -729,10 +729,11 @@ export class S3ObjectStore extends PuterStore {
     async bucketVersioning(
         bucket: string,
         region: string,
+        { isFresh = false }: { isFresh?: boolean } = {},
     ): Promise<BucketVersioning> {
         const key = `${region}/${bucket}`;
         const known = this.#versioning.get(key);
-        if (known) return known;
+        if (known && !isFresh) return known;
         recordStorageOps('read');
         let versioning: BucketVersioning = 'unknown';
         try {

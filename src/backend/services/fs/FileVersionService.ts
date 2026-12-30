@@ -29,6 +29,7 @@ import type { StoredVersion } from '../../stores/fs/FileVersionStore.js';
 import type {
     GetObjectResult,
     ObjectVersion,
+    StoredObjectVersion,
 } from '../../stores/fs/s3Types.js';
 import {
     runWithConcurrencyLimit,
@@ -62,6 +63,11 @@ const LOOKUP_PAGE_SIZE = 100;
 export const RECORD_WAIT_MS = 8_000;
 /** When a version that could not be recorded or deleted is tried once more. */
 export const RECORD_RETRY_MS = 10_000;
+/**
+ * When an account's files are looked over after a clean-up failed. By then none
+ * of what is recorded of them is taken for a write still going on.
+ */
+const RECONCILE_DELAY_MS = 5 * 60_000;
 /** Versions of a file the clean-up reads before it deletes any. */
 const TRIM_PAGES = 5;
 
@@ -341,6 +347,15 @@ export class FileVersionService extends PuterService {
                     keep: kept.get(entry.userId)!,
                 })),
             );
+            // They can be deleted by now and still be counted.
+            await Promise.all(
+                [...kept.keys()].map((ownerId) =>
+                    this.services.versionHistory.trimLater(
+                        ownerId,
+                        RECONCILE_DELAY_MS,
+                    ),
+                ),
+            );
         } catch (err) {
             console.warn('[fs] earlier versions left', err);
         }
@@ -421,24 +436,33 @@ export class FileVersionService extends PuterService {
         if (files.length === 0) return;
         const byKey = new Map(files.map((file) => [file.entry.uuid, file]));
         const stored = new Set<string>();
+        let failed = 0;
         await Promise.all(
             this.#byLocation(files.map(({ entry }) => entry)).map(
                 async ({ bucket, region, entries }) => {
-                    const undeleted = await this.stores.s3Object.deleteVersions(
+                    const surplus = entries.flatMap(({ uuid }) => {
+                        const { listed, keep } = byKey.get(uuid)!;
+                        return surplusOf(listed.versions, keep).map(
+                            ({ versionId }) => ({ objectKey: uuid, versionId }),
+                        );
+                    });
+                    const deletable = await this.#withIdsOfTheirOwn(
+                        surplus,
                         bucket,
-                        entries.flatMap(({ uuid }) => {
-                            const { listed, keep } = byKey.get(uuid)!;
-                            return surplusOf(listed.versions, keep).map(
-                                ({ versionId }) => ({
-                                    objectKey: uuid,
-                                    versionId,
-                                }),
-                            );
-                        }),
                         region,
                     );
-                    for (const { versionId } of undeleted)
-                        stored.add(versionId);
+                    const toDelete = new Set(deletable);
+                    const undeleted = await this.stores.s3Object.deleteVersions(
+                        bucket,
+                        deletable,
+                        region,
+                    );
+                    for (const { objectKey, versionId } of [
+                        ...undeleted,
+                        ...surplus.filter((one) => !toDelete.has(one)),
+                    ])
+                        stored.add(`${objectKey}/${versionId}`);
+                    failed += undeleted.length;
                 },
             ),
         );
@@ -446,7 +470,9 @@ export class FileVersionService extends PuterService {
             files.map(({ entry, keep, listed }) => {
                 const ids = listed.versions.map(({ versionId }) => versionId);
                 const deleted = new Set(
-                    ids.slice(1 + keep).filter((id) => !stored.has(id)),
+                    ids
+                        .slice(1 + keep)
+                        .filter((id) => !stored.has(`${entry.uuid}/${id}`)),
                 );
                 return {
                     entryId: entry.id,
@@ -456,9 +482,31 @@ export class FileVersionService extends PuterService {
                 };
             }),
         );
-        if (stored.size > 0) {
-            throw new Error(`${stored.size} versions could not be deleted`);
+        if (failed > 0) {
+            throw new Error(`${failed} versions could not be deleted`);
         }
+    }
+
+    /**
+     * Those of `versions` that no write can take the id of. One from before the
+     * bucket kept versions is called "null", and so is all that is written once
+     * it stops: deleting that could delete what was just written.
+     */
+    async #withIdsOfTheirOwn(
+        versions: StoredObjectVersion[],
+        bucket: string,
+        region: string,
+    ): Promise<StoredObjectVersion[]> {
+        const named = versions.filter(({ versionId }) =>
+            isKeptVersion(versionId),
+        );
+        if (named.length === versions.length) return versions;
+        const versioning = await this.stores.s3Object.bucketVersioning(
+            bucket,
+            region,
+            { isFresh: true },
+        );
+        return versioning === 'enabled' ? versions : named;
     }
 
     #byLocation(

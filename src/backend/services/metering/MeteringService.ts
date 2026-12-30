@@ -97,6 +97,8 @@ export interface ActorSubscriptionStatus {
     paid: boolean;
     /** May not be this actor's plan; cached only for the fallback window. */
     provisional: boolean;
+    /** The plan it is on isn't registered here, so this is a default. */
+    unregistered: boolean;
 }
 
 /**
@@ -459,6 +461,7 @@ export class MeteringService extends PuterService {
             lookupFailed: boolean;
             /** No explicit subscription answered, so this is a default. */
             fromDefault: boolean;
+            unregistered: boolean;
         }
     >({ maxEntries: MeteringService.SUBSCRIPTION_CACHE_LIMIT });
     #subscriptionDrops = 0;
@@ -2704,13 +2707,18 @@ export class MeteringService extends PuterService {
     async getActorSubscriptionStatus(
         actor: Actor,
     ): Promise<ActorSubscriptionStatus> {
-        const { policy, fromDefault, provisionalUntil } =
+        const { policy, fromDefault, unregistered, provisionalUntil } =
             await this.#actorSubscriptionWithStatus(actor);
         // A deployment that turned unlimited on means it.
         const paid =
             policy.id === UNLIMITED_SUBSCRIPTION ||
             (!fromDefault && !isFreeSubscription(policy.id));
-        return { policy, paid, provisional: provisionalUntil !== undefined };
+        return {
+            policy,
+            paid,
+            provisional: provisionalUntil !== undefined,
+            unregistered,
+        };
     }
 
     /**
@@ -2722,6 +2730,7 @@ export class MeteringService extends PuterService {
         policy: SubscriptionPolicy;
         provisionalUntil?: number;
         fromDefault: boolean;
+        unregistered: boolean;
     }> {
         if (!actor.user?.uuid)
             throw new HttpError(403, 'Actor must be a user to get policy', {
@@ -2735,6 +2744,7 @@ export class MeteringService extends PuterService {
             return {
                 policy: cached.policy,
                 fromDefault: cached.fromDefault,
+                unregistered: cached.unregistered,
                 provisionalUntil: cached.lookupFailed
                     ? cached.expiresAt
                     : undefined,
@@ -2752,6 +2762,7 @@ export class MeteringService extends PuterService {
             return {
                 policy: resolved.policy,
                 fromDefault: resolved.fromDefault,
+                unregistered: resolved.unregistered,
                 provisionalUntil:
                     now + MeteringService.SUBSCRIPTION_FALLBACK_CACHE_MS,
             };
@@ -2770,6 +2781,7 @@ export class MeteringService extends PuterService {
             return {
                 policy: stillFresh.policy,
                 fromDefault: stillFresh.fromDefault,
+                unregistered: stillFresh.unregistered,
             };
         }
 
@@ -2784,12 +2796,14 @@ export class MeteringService extends PuterService {
                 policy: resolved.policy,
                 lookupFailed: resolved.lookupFailed,
                 fromDefault: resolved.fromDefault,
+                unregistered: resolved.unregistered,
                 expiresAt,
             });
         }
         return {
             policy: resolved.policy,
             fromDefault: resolved.fromDefault,
+            unregistered: resolved.unregistered,
             provisionalUntil: resolved.lookupFailed ? expiresAt : undefined,
         };
     }
@@ -2804,6 +2818,7 @@ export class MeteringService extends PuterService {
         lookupFailed: boolean;
         minimumsUnknown?: boolean;
         fromDefault: boolean;
+        unregistered: boolean;
     }> {
         const fallbackDefault = this.config.unlimitedMetering
             ? UNLIMITED_SUBSCRIPTION
@@ -2845,6 +2860,7 @@ export class MeteringService extends PuterService {
             availablePolicies.find((p) => p.id === fallbackDefault);
         // Of the policy that applied, not the id that was asked for.
         const fromDefault = !user.id || !explicit;
+        const unregistered = Boolean(user.id) && !explicit;
         // A default's failure says nothing about an explicit plan that won.
         const resolverFailed = user.failed || (fromDefault && defaults.failed);
         if (policy) {
@@ -2860,6 +2876,7 @@ export class MeteringService extends PuterService {
                 lookupFailed: resolverFailed || withAllowance.failed,
                 minimumsUnknown: defaults.failed,
                 fromDefault,
+                unregistered,
             };
         }
         console.warn(
@@ -2871,6 +2888,7 @@ export class MeteringService extends PuterService {
             policy: REGISTERED_USER_FREE as SubscriptionPolicy,
             lookupFailed: resolverFailed,
             fromDefault,
+            unregistered,
         };
     }
 

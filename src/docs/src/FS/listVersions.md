@@ -10,7 +10,7 @@ This method lists the versions of a file, newest first.
 
 You need write access to the file. People who can only view it don't see earlier versions.
 
-A file keeps its versions when you move, rename, or share it. If you move a file into a folder where someone else has write access, or give someone write access to it, they can also read the versions from before that. To hand over only the current content, use [`copy()`](/FS/copy/). A copy starts without earlier versions.
+A file keeps its versions when you move, rename, or share it, up to the number that its new owner's account keeps. If you move a file into a folder where someone else has write access, or give someone write access to it, they can also read the versions from before that. To hand over only the current content, use [`copy()`](/FS/copy/). A copy starts without earlier versions.
 
 How many earlier versions a file keeps is a [setting of its owner's account](/rate-limits-and-quotas/#earlier-versions). Older ones are deleted for good, and so are all of them when the owner turns version history off. Where it's off, this method rejects with `versions_unavailable`.
 
