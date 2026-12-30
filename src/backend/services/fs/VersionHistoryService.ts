@@ -46,6 +46,10 @@ export const PLAN_CHANGE_GRACE_MS = 30 * 24 * 60 * 60_000;
 const UNKNOWN_PLAN_WAIT_MS = 60 * 60_000;
 /** Waits between attempts to hold an account's versions for a plan change. */
 export const PLAN_CHANGE_RETRIES_MS = [1_000, 10_000, 60_000];
+/** How long each node deletes nothing of the account by itself meanwhile. */
+const PLAN_CHANGE_HOLD_MS = 5 * 60_000;
+/** An account's clean-up is queued no more often than this. */
+const TRIM_QUEUE_INTERVAL_MS = 5 * 60_000;
 
 export const TRIM_TASK = 'fs.trim-versions';
 /** Files the clean-up of an account reads, and works on, at a time. */
@@ -65,7 +69,7 @@ interface Kept {
     keep: number;
     /** Set while more is kept than that: when it ends, in epoch ms. */
     until?: number;
-    /** That is for want of knowing the plan. */
+    /** That is for not being sure of the plan yet. */
     isPlanUnknown?: boolean;
 }
 
@@ -78,7 +82,12 @@ export class VersionHistoryService extends PuterService {
     /** Accounts whose clean-up waits for their plan to be known. */
     readonly #trimsQueued = new BoundedTtlMap<number, true>({
         maxEntries: 10_000,
-        ttlMs: UNKNOWN_PLAN_WAIT_MS,
+        ttlMs: TRIM_QUEUE_INTERVAL_MS,
+    });
+    /** Uuids of accounts whose plan has just changed. */
+    readonly #plansChanged = new BoundedTtlMap<string, true>({
+        maxEntries: 10_000,
+        ttlMs: PLAN_CHANGE_HOLD_MS,
     });
 
     override onServerStart(): void {
@@ -93,8 +102,10 @@ export class VersionHistoryService extends PuterService {
         this.clients.event.on(
             'outer.pubsub.metering.subscription-changed',
             (_key, data, meta) => {
+                if (!data?.userUuid) return;
+                this.#plansChanged.set(data.userUuid, true);
                 // The node it happened on sees to it.
-                if (meta?.from_outside || !data?.userUuid) return;
+                if (meta?.from_outside) return;
                 void this.#onPlanChanged(data.userUuid);
             },
         );
@@ -123,12 +134,12 @@ export class VersionHistoryService extends PuterService {
 
     async getSettings(userId: number): Promise<VersionHistorySettings> {
         const user = await this.#requireUser(userId);
-        const { max, provisional } = await this.#planOf(user);
-        const { keep, until } = await this.#keptFor(user);
+        const { max } = await this.#planOf(user);
+        const { keep, until, isPlanUnknown } = await this.#keptFor(user);
         return {
             keep,
             maxKeep: max,
-            ...(until !== undefined && !provisional
+            ...(until !== undefined && !isPlanUnknown
                 ? { keptUntil: Math.ceil(until / 1000) }
                 : {}),
         };
@@ -232,7 +243,7 @@ export class VersionHistoryService extends PuterService {
         const now = Date.now();
         const graceEnds = Number(user.metadata?.[KEPT_UNTIL] ?? 0);
         if (graceEnds > now) return { keep, until: graceEnds };
-        return provisional
+        return provisional || this.#plansChanged.has(user.uuid)
             ? { keep, until: now + UNKNOWN_PLAN_WAIT_MS, isPlanUnknown: true }
             : { keep };
     }
@@ -297,21 +308,16 @@ export class VersionHistoryService extends PuterService {
             );
             if (ids.length === 0) break;
             after = ids.at(-1)!;
-            const entries = await this.stores.fsEntry.getEntriesByIds(ids);
+            const found = await this.stores.fsEntry.getEntriesByIds(ids);
+            // As the primary has them: one can have moved to another account.
+            const entries =
+                await this.stores.fsEntry.getEntriesByUuidsFromPrimary(
+                    [...found.values()].map(({ uuid }) => uuid),
+                );
             const trimmed = await runWithConcurrencyLimitSettled(
-                [...entries.values()].filter(
-                    ({ userId }) => userId === ownerId,
-                ),
+                entries.filter(({ userId }) => userId === ownerId),
                 TRIM_CONCURRENCY,
-                async ({ uuid }) => {
-                    // It can have moved to another account while it waited.
-                    const entry =
-                        await this.stores.fsEntry.getEntryByUuidFromPrimary(
-                            uuid,
-                        );
-                    if (entry?.userId !== ownerId) return;
-                    await this.services.fileVersion.trim(entry, keep, signal);
-                },
+                (entry) => this.services.fileVersion.trim(entry, keep, signal),
             );
             for (const result of trimmed) {
                 if (result.status === 'fulfilled') continue;

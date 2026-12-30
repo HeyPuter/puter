@@ -596,6 +596,29 @@ describe('VersionHistoryService', () => {
             expect([...surplus.values()]).toEqual(ids.map(() => 10));
         });
 
+        it('takes it for the oldest even if it is recorded last', async () => {
+            const user = await makeUser({ paid: true });
+            vi.useFakeTimers({ toFake: ['setTimeout'] });
+            const warn = vi.spyOn(console, 'warn').mockReturnValue();
+            await write(user, of(10));
+            vi.spyOn(
+                server.stores.s3Object,
+                'listObjectVersions',
+            ).mockRejectedValueOnce(new Error('down'));
+            await write(user, of(800));
+            expect(warn).toHaveBeenCalledWith(
+                '[fs] replaced version not read',
+                expect.anything(),
+            );
+            await vi.advanceTimersByTimeAsync(RECORD_RETRY_MS);
+            const entry = await write(user, of(100));
+            const surplusOf = () =>
+                server.stores.fileVersion.getSurplusBytes([entry.id], 2);
+            await vi.waitFor(async () =>
+                expect(await surplusOf()).toEqual(new Map([[entry.id, 10]])),
+            );
+        });
+
         it('leaves room to restore one', async () => {
             const user = await makeUser({ paid: true, storage: 1000 });
             const entry = await writeAll(user, [of(300), of(301), of(302)]);
@@ -678,8 +701,9 @@ describe('VersionHistoryService', () => {
             await sweep();
             expect(await listed(entry)).toHaveLength(6);
 
-            await server.stores.user.updateMetadata(user.id, {
-                versionsKeptUntil: Date.now() - 1,
+            vi.useFakeTimers({
+                toFake: ['Date'],
+                now: Date.now() + PLAN_CHANGE_GRACE_MS + 1_000,
             });
             expect(await listed(entry)).toEqual(['6', '5', '4']);
             await history().trimLater(user.id);
@@ -759,7 +783,7 @@ describe('VersionHistoryService', () => {
 
         it('keeps everything even if that can’t be noted at first', async () => {
             const user = await makeUser({ paid: true });
-            await writeAll(user, ['1', '2', '3']);
+            const entry = await writeAll(user, ['1', '2', '3']);
             vi.useFakeTimers({ toFake: ['setTimeout'] });
             const asked = vi
                 .spyOn(server.stores.fileVersion, 'hasEarlier')
@@ -767,6 +791,13 @@ describe('VersionHistoryService', () => {
                 .mockRejectedValueOnce(new Error('down'));
             paying.delete(user.uuid);
             server.services.metering.invalidateActorSubscription(user.uuid);
+            await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+            // Nor until then.
+            await write(user, '4');
+            expect(stored(entry)).toEqual(['4', '3', '2', '1']);
+            expect(
+                (await history().getSettings(user.id)).keptUntil,
+            ).toBeUndefined();
             for (const [attempt, wait] of PLAN_CHANGE_RETRIES_MS.slice(
                 0,
                 2,

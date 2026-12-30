@@ -303,6 +303,7 @@ export class FileVersionService extends PuterService {
                     size: version.size,
                     userId: null,
                     isEarlier: true,
+                    writtenAt: version.modified?.getTime(),
                 }),
             ),
             listed: { versions, more: after !== undefined, listedAt },

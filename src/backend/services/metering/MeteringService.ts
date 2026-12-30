@@ -2860,7 +2860,7 @@ export class MeteringService extends PuterService {
             availablePolicies.find((p) => p.id === fallbackDefault);
         // Of the policy that applied, not the id that was asked for.
         const fromDefault = !user.id || !explicit;
-        const unregistered = Boolean(user.id) && !explicit;
+        const unregistered = !explicit;
         // A default's failure says nothing about an explicit plan that won.
         const resolverFailed = user.failed || (fromDefault && defaults.failed);
         if (policy) {

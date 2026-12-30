@@ -38,6 +38,8 @@ export interface StoredVersion {
     userId: number | null;
     /** Another version has replaced it. */
     isEarlier: boolean;
+    /** Epoch ms, for one that is recorded later than it was written. */
+    writtenAt?: number;
 }
 
 /** A file after some of its versions were deleted. */
@@ -105,8 +107,10 @@ export class FileVersionStore extends PuterStore {
                         row.userId,
                         row.size,
                         db.booleanValue(row.isEarlier),
-                        // Older than what replaced it, if that comes along.
-                        row.isEarlier ? now - 1 : now,
+                        // Always older than what replaced it.
+                        row.isEarlier
+                            ? Math.min(row.writtenAt ?? now, now - 1)
+                            : now,
                         row.entryId,
                         row.entryUuid,
                     ],
