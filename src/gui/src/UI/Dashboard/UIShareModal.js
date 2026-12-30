@@ -30,7 +30,9 @@ import {
     mark_item_shared,
 } from '../../helpers/sharedBadge.js';
 import { share_outcome } from '../../helpers/shareOutcome.js';
-import { aggregateOwners, aggregateShares, linkShareState, missingPathsFor } from './shareAggregate.js';
+import { aggregateOwners, aggregateShares, linkShareState, missingPathsFor, publicLinkState } from './shareAggregate.js';
+import { libraryEnabled } from './library/libraryClient.js';
+import { createExpiryControl, DEFAULT_LINK_DAYS, inDays, linkExpired } from './library/publicLink.js';
 import shareRecipientPicker from '../../helpers/shareRecipientPicker.js';
 import { isOverlayOnTop } from './dashboardOverlay.js';
 import { teams_for_sharing } from '../../helpers/shareTeams.js';
@@ -151,6 +153,7 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     const total = targets.length;
     // Strictest item decides: one borrowed item withholds it for the rest.
     const allow_manage = target_paths.every((p) => is_owned_by_me(p));
+    const public_links = allow_manage && libraryEnabled('publicLinks');
     const is_multi = total > 1;
     // Nothing to share: an empty selection is a caller's mistake, not a dialog.
     if ( total === 0 ) return { close: () => {} };
@@ -216,6 +219,7 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
                                 <select class="share-modal-link-access" aria-label="${i18n('share_general_access')}">
                                     <option value="restricted">${i18n('share_link_restricted')}</option>
                                     <option value="anyone">${i18n('share_link_anyone')}</option>
+                                    ${public_links ? `<option value="public">${i18n('library_link_public')}</option>` : ''}
                                     <option value="mixed" disabled hidden>${i18n('share_access_mixed')}</option>
                                     <option value="unchecked" disabled hidden>${i18n('share_link_unchecked')}</option>
                                 </select>
@@ -228,9 +232,9 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
                 <div class="share-modal-footer">
                     <div class="share-modal-status" role="status" aria-live="polite"></div>
                     <div class="share-modal-footer-row">
-                        ${is_multi ? '' : `<button type="button" class="dashboard-dialog-btn dashboard-dialog-btn-quiet share-modal-copy-link" hidden>
+                        ${is_multi && ! public_links ? '' : `<button type="button" class="dashboard-dialog-btn dashboard-dialog-btn-quiet share-modal-copy-link" hidden>
                             <span class="share-modal-copy-icon">${linkIcon}</span>
-                            <span class="share-modal-copy-label" aria-live="polite">${i18n('share_copy_link')}</span>
+                            <span class="share-modal-copy-label" aria-live="polite">${i18n(is_multi ? 'library_copy_links' : 'share_copy_link')}</span>
                         </button>`}
                         <button type="button" class="dashboard-dialog-btn dashboard-dialog-btn-primary share-modal-done">${i18n('share_done')}</button>
                     </div>
@@ -254,6 +258,13 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     const $link_note = $overlay.find('.share-modal-general-note');
     const $link_icon = $overlay.find('.share-modal-general-icon');
     const $copy_link = $overlay.find('.share-modal-copy-link');
+    const link_expiry = public_links
+        ? createExpiryControl({
+            onChange: expiresAt => set_link_access('read', link_expiry.select, { expiresAt }),
+            onInvalid: () => show_error(i18n('library_expires_invalid')),
+        })
+        : null;
+    if ( link_expiry ) $overlay.find('.share-modal-general').append(link_expiry.root);
 
     /**
      * Where the selection stands on "anyone with the link", as last listed.
@@ -529,6 +540,8 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
         listed_paths = target_paths.filter((target) => by_path.has(target));
         render(aggregateShares(target_paths, by_path));
         link_state = linkShareState(target_paths, by_path);
+        // Only the owner gets the address; anyone else copies the item's own.
+        if ( ! allow_manage && link_state.access === 'public' ) link_state = { access: 'anyone', mode: 'read' };
         render_link_access();
         if ( failure ) show_error(i18n('share_load_partial_failed'));
     };
@@ -539,21 +552,38 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     const render_link_access = () => {
         // The link opens the item for anyone who has access, so it's worth
         // copying whether or not it's open to everyone.
-        $copy_link.prop('hidden', ! single_uid);
-        if ( ! allow_manage ) return;
+        // A selection has only the addresses of its no-account links to copy.
         const { access, mode } = link_state;
+        // Made while the deployment offered these links: it opens nothing now,
+        // but is there to be closed, or turned into an account link.
+        const is_off = access === 'public' && ! public_links;
+        $copy_link.prop('hidden', access === 'public' ? is_off || ! link_state.urls.length : ! single_uid);
+        if ( ! allow_manage ) return;
+        const open = access === 'anyone' || (access === 'public' && ! is_off);
         $link_icon
-            .toggleClass('share-modal-general-icon-open', access === 'anyone')
-            .html(access === 'anyone' ? globeIcon : (access === 'mixed' ? linkIcon : lockIcon));
+            .toggleClass('share-modal-general-icon-open', open)
+            .html(open ? globeIcon : (access === 'mixed' || is_off ? linkIcon : lockIcon));
+        if ( is_off && ! $link_access.find('option[value="public"]').length ) {
+            $link_access.append(`<option value="public" disabled hidden>${i18n('library_link_public')}</option>`);
+        }
         $link_access.val(access);
         $link_mode.prop('hidden', access !== 'anyone');
         // `null` rests the mode on the "Mixed" placeholder, as the rows do.
         if ( access === 'anyone' ) $link_mode.html(options_for(mode, { allow_manage: false }));
+        if ( link_expiry ) {
+            link_expiry.root.hidden = access !== 'public';
+            link_expiry.set({ expiresAt: link_state.expiresAt ?? null, mixed: link_state.expiryMixed });
+        }
         let note;
         if ( access === 'unchecked' ) {
             note = i18n('share_link_unchecked_note', { total });
         } else if ( access === 'mixed' ) {
-            note = i18n('share_link_mixed_note');
+            note = i18n(link_state.mixedKinds ? 'library_link_mixed_kinds_note' : 'share_link_mixed_note');
+        } else if ( is_off ) {
+            note = i18n('library_link_public_off_note');
+        } else if ( access === 'public' ) {
+            if ( ! link_state.expiryMixed && linkExpired(link_state.expiresAt) ) note = i18n('library_link_expired_note');
+            else note = i18n(is_multi ? 'library_link_public_note_items' : 'library_link_public_note');
         } else if ( access === 'anyone' ) {
             note = i18n(`share_link_anyone_note_${mode === 'write' ? 'write' : 'read'}${is_multi ? '_items' : ''}`);
         } else {
@@ -651,12 +681,12 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     // grant that landed, the way a single call would.
     // A run that fails after others landed rejects with those grants on the
     // error as `landed`.
-    const grant_access = async (recipient, mode, paths) => {
+    const grant_access = async (recipient, mode, paths, options = {}) => {
         const created = [];
         try {
             for ( const run of chunk(paths, MAX_ITEMS_PER_REQUEST) ) {
                 created.push(...(await with_verification_gate(
-                    () => puter.fs.share({ paths: run, recipient, mode }),
+                    () => puter.fs.share({ paths: run, recipient, mode, ...options }),
                 ) ?? []));
             }
         } catch (err) {
@@ -671,6 +701,9 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
         }
         return created;
     };
+
+    /** How many items a share call covered: the ones it refused are just left out. */
+    const granted_count = (created) => new Set((created ?? []).map((share) => share.path)).size;
 
     // Same runs as grant_access. Resolves with the refused items, each with
     // its error, and rejects with the first when every item was refused. A
@@ -701,14 +734,27 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     /**
      * Open the selection to anyone with the link at `mode`, or close it with
      * null. Focus goes back to `el_control`, the select the user changed.
+     * `no_account` makes it a link that needs no account, with its expiry.
      */
-    const set_link_access = async (mode, el_control) => {
+    const set_link_access = async (mode, el_control, no_account = null) => {
         $link_access.prop('disabled', true);
         $link_mode.prop('disabled', true);
+        link_expiry?.setDisabled(true);
         // Shown once the refresh settles, so its own notice can't replace it.
         let outcome_error = null;
+        const partly_changed = (count) => {
+            link_state = { access: 'mixed', mode: null };
+            outcome_error = i18n('share_link_changed_partial', { count, total });
+        };
         try {
-            if ( mode ) {
+            if ( no_account ) {
+                const was_public = link_state.access === 'public';
+                const created = await grant_access({ anyone: true, requireAccount: false }, mode, target_paths, no_account);
+                const granted = granted_count(created);
+                link_state = publicLinkState(created);
+                if ( granted < total ) partly_changed(granted);
+                else show_success(i18n(was_public ? 'library_link_expiry_changed' : `library_link_public_on${is_multi ? '_items' : ''}`));
+            } else if ( mode ) {
                 const created = await grant_access({ anyone: true }, mode, target_paths);
                 if ( ! is_multi ) single_uid ??= created?.[0]?.entryUid ?? null;
                 link_state = { access: 'anyone', mode };
@@ -732,12 +778,16 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
                 // Runs that landed before the failure closed the link all the same.
                 link_state = { access: 'mixed', mode: null };
                 outcome_error = `${i18n('share_link_off_partial', { count: err.withdrawn, total })}. ${error_html(err)}`;
+            } else if ( no_account && err?.landed ) {
+                partly_changed(granted_count(err.landed));
+                outcome_error += `. ${error_html(err)}`;
             } else {
                 outcome_error = error_html(err);
             }
         } finally {
             $link_access.prop('disabled', false);
             $link_mode.prop('disabled', false);
+            link_expiry?.setDisabled(false);
         }
         if ( outcome_error ) show_error(outcome_error);
         // The listings are the truth either way, and they put the control
@@ -751,8 +801,14 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     };
 
     $overlay.on('change', '.share-modal-link-access', function () {
-        const value = $(this).val();
+        // Not `.val()`, which reads a disabled option as no choice at all.
+        const { value } = this;
         if ( value === 'mixed' || value === 'unchecked' ) return;
+        if ( value === 'public' ) {
+            if ( ! public_links ) return;
+            set_link_access('read', this, { expiresAt: inDays(DEFAULT_LINK_DAYS) });
+            return;
+        }
         // Opening up starts at view. The mode control is hidden unless every
         // item is already open, so its value may be left over from before.
         set_link_access(value === 'anyone' ? 'read' : null, this);
@@ -763,9 +819,11 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     });
     // The button confirms the copy itself, then goes back to what it was.
     $overlay.on('click', '.share-modal-copy-link', async function () {
-        if ( ! single_uid ) return;
+        const is_public = link_state.access === 'public';
+        if ( ! single_uid && ! is_public ) return;
         try {
-            await window.copy_to_clipboard(share_link_for(
+            // The account link opens nothing for someone without one.
+            await window.copy_to_clipboard(is_public ? link_state.urls.join('\n') : share_link_for(
                 { owner: targets[0].owner, uid: single_uid, name: targets[0].name },
                 window.gui_origin,
             ));
@@ -776,7 +834,7 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
             copied_timer = setTimeout(() => {
                 $copy_link.removeClass('share-modal-copied');
                 $copy_link.find('.share-modal-copy-icon').html(linkIcon);
-                $copy_link.find('.share-modal-copy-label').html(i18n('share_copy_link'));
+                $copy_link.find('.share-modal-copy-label').html(i18n(is_multi ? 'library_copy_links' : 'share_copy_link'));
             }, COPIED_MS);
         } catch (err) {
             show_error(error_html(err));

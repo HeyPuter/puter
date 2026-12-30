@@ -1532,6 +1532,43 @@ describe('Replicate canceled prediction billing', () => {
         },
     );
 
+    it('bills a cancel without metrics for the time between its start and end', async () => {
+        cancelMock.mockResolvedValueOnce({
+            ...running,
+            status: 'canceled',
+            metrics: null,
+            started_at: '2026-01-01T00:00:00.000Z',
+            completed_at: '2026-01-01T00:00:03.500Z',
+        });
+        await expect(generateThenDisconnect()).rejects.toMatchObject({
+            legacyCode: 'client_aborted',
+        });
+        expect(batchIncrementUsagesSpy).toHaveBeenCalledWith(
+            expect.anything(),
+            runtimeCharge(3.5),
+        );
+    });
+
+    it.each([
+        ['never started', { started_at: null }],
+        ['has no end time', { completed_at: null }],
+        ['has an unreadable start time', { started_at: 'soon' }],
+        ['ends before it starts', { started_at: '2026-01-01T00:00:09.000Z' }],
+    ])('bills nothing for a cancel that %s', async (_, times) => {
+        cancelMock.mockResolvedValueOnce({
+            ...running,
+            status: 'canceled',
+            metrics: null,
+            started_at: '2026-01-01T00:00:00.000Z',
+            completed_at: '2026-01-01T00:00:03.500Z',
+            ...times,
+        });
+        await expect(generateThenDisconnect()).rejects.toMatchObject({
+            legacyCode: 'client_aborted',
+        });
+        expect(batchIncrementUsagesSpy).not.toHaveBeenCalled();
+    });
+
     it('bills nothing for a cancel that reports no runtime', async () => {
         cancelMock.mockResolvedValueOnce({ ...running, status: 'canceled' });
         await expect(generateThenDisconnect()).rejects.toMatchObject({

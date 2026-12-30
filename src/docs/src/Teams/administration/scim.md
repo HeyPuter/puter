@@ -69,7 +69,7 @@ A directory sees the team's own accounts only. The owner and accounts outside th
 | `userName` | Required, trimmed, up to 256 characters. |
 | `emails` (work, otherwise primary) | The account's email, treated as confirmed. Without one, `userName` has to be the address. |
 | `active` | `false` suspends the account and `true` restores it. |
-| `externalId`, `displayName`, `name` | Stored and returned as sent, but only the `formatted`, `givenName` and `familyName` parts of `name`. An empty value clears the attribute. Puter doesn't show them. |
+| `externalId`, `displayName`, `name` | Stored and returned as sent, but only the `formatted`, `givenName` and `familyName` parts of `name`. An empty value clears the attribute. The team's owner and admins see the person's name in the Teams dashboard: `displayName`, else `name`. |
 | `groups` | Read only. The directory's groups the user is in. |
 | `roles` | The account's team role, see [Roles](#roles). |
 

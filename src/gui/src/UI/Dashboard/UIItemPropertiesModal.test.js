@@ -31,6 +31,7 @@ window.html_encode = globalThis.html_encode;
 window.requestAnimationFrame = (fn) => setTimeout(fn, 0);
 
 const { default: UIItemPropertiesModal } = await import('./UIItemPropertiesModal.js');
+const { invalidate_shared_roots } = await import('../../helpers/sharedAccess.js');
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -102,5 +103,105 @@ describe('UIItemPropertiesModal', () => {
         expect($inside.find('.item-has-website-url-badge').css('display')).toBe('none');
         expect($nested.attr('data-website_url')).toBe('https://docs.puter.site/b.txt');
         expect($nested.find('.item-has-website-url-badge').css('display')).toBe('block');
+    });
+
+    describe('for a file', () => {
+        const open = async ({ library, path = '/alice/a.txt', statPath = path, shared = [], isDir = false, ...opts } = {}) => {
+            window.gui_params = { file_library: { metadata: false, versions: false, publicLinks: false, ...library } };
+            window.user = { username: 'alice' };
+            window.trash_path = '/alice/Trash';
+            window.byte_format = bytes => `${bytes} B`;
+            const fsentry = { uid: 'f1', id: 'f1', name: 'a.txt', path: statPath, is_dir: isDir, type: 'text/plain', size: 1, modified: 1700000000, created: 1700000000, versions: [{ id: 'old-style', timestamp: 1700000000 }] };
+            globalThis.puter = { fs: {
+                stat: vi.fn(({ success }) => {
+                    success(fsentry);
+                    return Promise.resolve(fsentry);
+                }),
+                getMetadata: vi.fn(async () => ({ values: { title: 'Pier' }, embedded: [] })),
+                listVersions: vi.fn(async () => ({ items: [{ id: 'v1', modified: 1700000000, size: 1, isCurrent: true, user: null, archived: false }, { id: 'v0', modified: 1690000000, size: 7, isCurrent: false, user: null, archived: false }] })),
+                listShared: vi.fn(async () => ({ items: shared })),
+            } };
+            invalidate_shared_roots();
+            UIItemPropertiesModal({ name: 'a.txt', path, uid: 'f1', ...opts });
+            for ( let i = 0; i < 5; i++ ) await tick();
+        };
+        const tabs = () => $('.item-props-tab').map((_, tab) => tab.dataset.tab).get();
+
+        it('is as before with the file library off', async () => {
+            await open();
+            expect(tabs()).toEqual(['general', 'versions']);
+            expect($('.item-props-version-id').text()).toBe('old-style');
+            expect(puter.fs.getMetadata).not.toHaveBeenCalled();
+            expect(puter.fs.listVersions).not.toHaveBeenCalled();
+        });
+
+        it('loads details and versions as their tabs are opened', async () => {
+            await open({ library: { metadata: true, versions: true } });
+            expect(tabs()).toEqual(['general', 'details', 'versions']);
+            expect(puter.fs.getMetadata).not.toHaveBeenCalled();
+            $('[data-tab="details"].item-props-tab').trigger('click');
+            await tick();
+            expect($('[data-field="title"] input').val()).toBe('Pier');
+            $('[data-tab="versions"].item-props-tab').trigger('click');
+            await tick();
+            expect($('.library-version').first().attr('data-version')).toBe('v1');
+            expect($('.item-props-version-id')).toHaveLength(0);
+        });
+
+        it('can open on the details', async () => {
+            await open({ library: { metadata: true }, tab: 'details' });
+            expect($('.item-props-tab-active').attr('data-tab')).toBe('details');
+            expect($('[data-field="title"] input').val()).toBe('Pier');
+        });
+
+        it('has details for a folder, but no versions', async () => {
+            await open({ library: { metadata: true, versions: true }, isDir: true, tab: 'details' });
+            expect(tabs()).toEqual(['general', 'details']);
+            expect($('.item-props-tab-active').attr('data-tab')).toBe('details');
+            expect($('[data-field="title"] input').val()).toBe('Pier');
+            expect($('.library-read-photos')).toHaveLength(1);
+            expect(puter.fs.listVersions).not.toHaveBeenCalled();
+        });
+
+        it('is as before for a folder with the file library off', async () => {
+            await open({ isDir: true });
+            expect(tabs()).toEqual(['general']);
+            expect($('.item-props-tab-active').attr('data-tab')).toBe('general');
+        });
+
+        it('shows the size of the version that was restored', async () => {
+            await open({ library: { versions: true }, tab: 'versions' });
+            puter.fs.listVersions.mockResolvedValue({ items: [] });
+            puter.fs.restoreVersion = vi.fn(async () => ({ uid: 'f1', path: '/alice/a.txt', size: 7, modified: 1700000100 }));
+            $('.library-version button').filter((_, button) => button.textContent === 'restore').trigger('click');
+            await tick();
+            $('.dashboard-dialog-btn-primary').trigger('click');
+            for ( let i = 0; i < 5; i++ ) await tick();
+            expect(puter.fs.restoreVersion).toHaveBeenCalled();
+            expect($('[data-row="size"] .item-props-value').text()).toBe('7 B');
+        });
+
+        it('has versions for someone who can edit the shared folder it is in', async () => {
+            await open({
+                library: { metadata: true, versions: true },
+                path: '/bob/root-uid/Photos/a.txt',
+                statPath: '/bob/f1/a.txt',
+                shared: [{ path: '/bob/root-uid/Photos', name: 'Photos', mode: 'write' }],
+                tab: 'versions',
+            });
+            expect($('.item-props-tab-active').attr('data-tab')).toBe('versions');
+            expect(puter.fs.listVersions).toHaveBeenCalled();
+        });
+
+        it('keeps versions from someone who can’t change it', async () => {
+            await open({ library: { metadata: true, versions: true }, path: '/bob/Photos/a.txt', tab: 'versions' });
+            expect(tabs()).toEqual(['general', 'details']);
+            expect($('.item-props-tab-active').attr('data-tab')).toBe('general');
+            expect(puter.fs.listVersions).not.toHaveBeenCalled();
+            $('[data-tab="details"].item-props-tab').trigger('click');
+            await tick();
+            expect($('[data-field="title"] input')).toHaveLength(0);
+            expect($('[data-field="title"]').text()).toContain('Pier');
+        });
     });
 });

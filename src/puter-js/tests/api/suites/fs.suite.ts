@@ -49,6 +49,19 @@ const withoutSignedBatchWrite = async (
     }
 };
 
+/** The search index updates shortly after a write, so poll. */
+const eventually = async <T>(
+    run: () => Promise<T>,
+    done: (value: T) => boolean,
+): Promise<T> => {
+    let value = await run();
+    for (let i = 0; i < 40 && !done(value); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        value = await run();
+    }
+    return value;
+};
+
 export default suite('fs', {
     'write creates a file and read returns its content': async (t) => {
         const path = `${home(t)}/fs-suite-roundtrip.txt`;
@@ -1901,5 +1914,205 @@ export default suite('fs', {
                 ),
             "writing into another user's home should reject",
         );
+    },
+
+    'setMetadata and getMetadata round-trip values': async (t) => {
+        const path = `${home(t)}/fs-suite-meta.txt`;
+        await t.puter.fs.write(path, 'x');
+        // Field names that are also option names stay fields.
+        const changes = { title: 'Harbour', path: 'north', success: true, tags: ['a', 'b'] };
+        const result = await t.puter.fs.setMetadata(path, changes);
+        t.assert.equal(result.values.path, 'north');
+        await t.puter.fs.setMetadata(path, { tags: { add: ['c'], remove: ['a'] } });
+        const { values } = await t.puter.fs.getMetadata(path);
+        t.assert.equal(values.success, true);
+        t.assert.deepEqual(values.tags, ['b', 'c']);
+    },
+
+    'setMetadata on several files reports each one': async (t) => {
+        const path = `${home(t)}/fs-suite-meta-many.txt`;
+        await t.puter.fs.write(path, 'x');
+        const items = await t.puter.fs.setMetadata(
+            [path, `${home(t)}/fs-suite-meta-missing.txt`],
+            { title: 'One' },
+        );
+        t.assert.equal(items.length, 2);
+        t.assert.ok('values' in items[0]!, 'the existing file is updated');
+        t.assert.ok('error' in items[1]!, 'the missing file reports an error');
+        // Not found: only what the caller named it by.
+        t.assert.equal(items[1]?.path, `${home(t)}/fs-suite-meta-missing.txt`);
+        t.assert.equal(items[1]?.uid, undefined);
+    },
+
+    'a file that refuses a change is named by path and uid': async (t) => {
+        const full = `${home(t)}/fs-suite-meta-full.txt`;
+        await t.puter.fs.write(full, 'x');
+        // As many fields as a file holds.
+        await t.puter.fs.setMetadata(
+            full,
+            Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`f${i}`, i])),
+        );
+        const { uid } = await t.puter.fs.stat(full);
+
+        const [item] = await t.puter.fs.setMetadata({
+            uid: [uid],
+            changes: { extra: 1 },
+        });
+        t.assert.ok(item && 'error' in item, 'the change is refused');
+        t.assert.equal(item && 'error' in item && item.error.code, 'metadata_too_large');
+        t.assert.equal(item?.path, full);
+        t.assert.equal(item?.uid, uid);
+    },
+
+    'a folder holds its own fields, apart from what is in it': async (t) => {
+        const dir = `${home(t)}/fs-suite-meta-fields`;
+        await t.puter.fs.mkdir(dir);
+        await t.puter.fs.setMetadata(dir, { status: 'draft', reviews: 2 });
+        await t.puter.fs.write(`${dir}/a.txt`, 'x');
+        const { values } = await t.puter.fs.getMetadata(dir);
+        t.assert.equal(values.status, 'draft');
+        t.assert.equal(values.reviews, 2);
+        const inside = await t.puter.fs.getMetadata(`${dir}/a.txt`);
+        t.assert.equal(inside.values.status, undefined);
+    },
+
+    'scanMetadata queues a folder': async (t) => {
+        const dir = `${home(t)}/fs-suite-meta-scan`;
+        await t.puter.fs.mkdir(dir);
+        const result = await t.puter.fs.scanMetadata(dir);
+        t.assert.equal(result.queued, true);
+    },
+
+    'readdir and stat add customMetadata only when asked': async (t) => {
+        const dir = `${home(t)}/fs-suite-meta-listing`;
+        await t.puter.fs.mkdir(dir);
+        await t.puter.fs.write(`${dir}/a.txt`, 'x');
+        await t.puter.fs.setMetadata(`${dir}/a.txt`, { title: 'Listed' });
+
+        const [rich] = await t.puter.fs.readdir(dir, { customMetadata: true });
+        t.assert.equal(rich?.customMetadata?.title, 'Listed');
+        const [plain] = await t.puter.fs.readdir(dir, { consistency: 'eventual' });
+        t.assert.equal(plain?.customMetadata, undefined);
+
+        const info = await t.puter.fs.stat(`${dir}/a.txt`, { customMetadata: true });
+        t.assert.equal(info.customMetadata?.title, 'Listed');
+        t.assert.equal(info.name, 'a.txt');
+    },
+
+    'search filters by metadata and resolves a page': async (t) => {
+        const dir = `${home(t)}/fs-suite-search`;
+        await t.puter.fs.mkdir(dir);
+        await t.puter.fs.write(`${dir}/quay.txt`, 'x');
+        await t.puter.fs.write(`${dir}/hill.txt`, 'x');
+        await t.puter.fs.setMetadata(`${dir}/quay.txt`, { city: 'Valencia' });
+
+        const page = await eventually(
+            () =>
+                t.puter.fs.search({
+                    path: dir,
+                    where: { city: 'valencia' },
+                    includeTotal: true,
+                    customMetadata: true,
+                }),
+            (p) => p.items.length === 1,
+        );
+        t.assert.equal(page.items[0]?.name, 'quay.txt');
+        t.assert.equal(page.items[0]?.customMetadata?.city, 'Valencia');
+        t.assert.equal(page.total, 1);
+
+        const counts = await t.puter.fs.searchCounts({
+            path: dir,
+            where: { city: 'valencia' },
+            fields: ['city'],
+        });
+        t.assert.equal(counts.total, 1);
+        t.assert.equal(counts.fields[0]?.name, 'city');
+        t.assert.equal(counts.fields[0]?.values?.[0]?.count, 1);
+
+        const byName = await eventually(
+            () => t.puter.fs.search('hill', { path: dir }),
+            (p) => p.items.length === 1,
+        );
+        t.assert.equal(byName.items[0]?.name, 'hill.txt');
+    },
+
+    'an app searching without a path gets the name search of its own folder': async (t) => {
+        const word = `zq${Date.now().toString(36)}`;
+        const appName = `fs-suite-search-${word}`;
+        const app = (await t.puter.apps.create(
+            appName,
+            `https://example.com/${appName}`,
+        )) as unknown as { uid: string };
+        const outside = `${home(t)}/${word}-outside.txt`;
+        await t.puter.fs.write(outside, 'x');
+        await t.puter.fs.write(
+            `${home(t)}/AppData/${app.uid}/${word}-inside.txt`,
+            'x',
+            { createMissingParents: true },
+        );
+
+        const response = await fetch(`${t.env.apiOrigin}/auth/get-user-app-token`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                authorization: `Bearer ${t.env.users.user.token}`,
+            },
+            body: JSON.stringify({ app_uid: app.uid }),
+        });
+        const { token } = (await response.json()) as { token: string };
+        // setAuthToken keeps the app identity, so it is put back afterwards.
+        const sdk = t.puter as unknown as { appID?: string; appDataPath?: string };
+        const { appID, appDataPath } = sdk;
+        t.puter.setAuthToken(token);
+        try {
+            const page = await t.puter.fs.search(word);
+            t.assert.deepEqual(
+                page.items.map((item) => item.name),
+                [`${word}-inside.txt`],
+            );
+            t.assert.equal(page.cursor, undefined);
+
+            const refusal = async (search: () => Promise<unknown>) => {
+                try {
+                    await search();
+                } catch (e) {
+                    return (e as { code?: string }).code;
+                }
+                return 'resolved';
+            };
+            t.assert.equal(
+                await refusal(() => t.puter.fs.search({ where: { kind: 'text' } })),
+                'bad_request',
+            );
+            t.assert.equal(
+                await refusal(() => t.puter.fs.search(word, { sortBy: 'name' })),
+                'not_enabled',
+            );
+        } finally {
+            t.puter.setAuthToken(t.env.users.user.token);
+            sdk.appID = appID;
+            sdk.appDataPath = appDataPath;
+        }
+    },
+
+    'listVersions, read and restoreVersion reach an old version': {
+        requires: ['fs.versions'],
+        fn: async (t) => {
+            const path = `${home(t)}/fs-suite-versions.txt`;
+            await t.puter.fs.write(path, 'first');
+            await t.puter.fs.write(path, 'second');
+
+            const { items } = await t.puter.fs.listVersions(path);
+            t.assert.ok(items.length >= 2, 'both writes are listed');
+            t.assert.equal(items[0]?.isCurrent, true);
+            const older = items[1]!;
+
+            const old = await t.puter.fs.read(path, { version: older.id });
+            t.assert.equal(await old.text(), 'first');
+
+            await t.puter.fs.restoreVersion(path, older.id);
+            const current = await t.puter.fs.read(path);
+            t.assert.equal(await current.text(), 'first');
+        },
     },
 });

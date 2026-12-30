@@ -26,6 +26,7 @@ import {
     keysetPage,
     openIdCursor,
 } from '../../util/pagination';
+import { fileLibraryFor } from '../../util/fileLibrary';
 import { escapeLike } from '../../util/sqlLike';
 import { PuterStore } from '../types';
 
@@ -43,7 +44,8 @@ const PENDING_SWEEP_PAGE_SIZE = 500;
  * CRUD over the `share` table.
  *
  * Columns: id, uid (unique), issuer_user_id, recipient_email, holder_user_id,
- * fsentry_id, mode, data (JSON), created_at, applied_at.
+ * fsentry_id, mode, data (JSON), created_at, applied_at, link_nonce,
+ * expires_at.
  *
  * The table carries two related things. A row with a `holder_user_id` is an
  * **active share** — the index that makes shares listable and ties them to an
@@ -53,7 +55,9 @@ const PENDING_SWEEP_PAGE_SIZE = 500;
  *
  * Permissions remain the source of truth for access. This is the index — with
  * one exception: a row with `anyone` = 1 ("anyone with the link") has no holder
- * and no permission behind it, and is itself what the ACL reads.
+ * and no permission behind it, and is itself what the ACL reads. A link row
+ * with a `link_nonce` needs no account and is the opposite: the ACL never sees
+ * it, and only its token opens the node.
  */
 export class ShareStore extends PuterStore {
     onServerStart() {
@@ -156,21 +160,31 @@ export class ShareStore extends PuterStore {
         const size = this.#pageSize(limit);
         const afterId = this.#afterId(cursor);
         const own = this.#appFilter(appUid);
+        const open = this.#openLinkFilter(userId);
 
         const [issued, delegated] = await Promise.all([
             this.clients.db.read(
                 'SELECT * FROM `share` WHERE `issuer_user_id` = ? AND ' +
                     '`fsentry_id` IS NOT NULL AND `id` > ?' +
                     own.sql +
+                    open.sql +
                     ' ORDER BY `id` LIMIT ?',
-                [userId, afterId, ...own.params, size + 1],
+                [userId, afterId, ...own.params, ...open.params, size + 1],
             ),
             this.clients.db.read(
                 'SELECT * FROM `share` WHERE `entry_owner_user_id` = ? AND ' +
                     '`issuer_user_id` <> ? AND `id` > ?' +
                     own.sql +
+                    open.sql +
                     ' ORDER BY `id` LIMIT ?',
-                [userId, userId, afterId, ...own.params, size + 1],
+                [
+                    userId,
+                    userId,
+                    afterId,
+                    ...own.params,
+                    ...open.params,
+                    size + 1,
+                ],
             ),
         ]);
 
@@ -196,18 +210,21 @@ export class ShareStore extends PuterStore {
      */
     async countOutbound(userId, { appUid } = {}) {
         const own = this.#appFilter(appUid);
+        const open = this.#openLinkFilter(userId);
         const [issued, delegated] = await Promise.all([
             this.clients.db.read(
                 'SELECT COUNT(*) AS `count` FROM `share` WHERE ' +
                     '`issuer_user_id` = ? AND `fsentry_id` IS NOT NULL' +
-                    own.sql,
-                [userId, ...own.params],
+                    own.sql +
+                    open.sql,
+                [userId, ...own.params, ...open.params],
             ),
             this.clients.db.read(
                 'SELECT COUNT(*) AS `count` FROM `share` WHERE ' +
                     '`entry_owner_user_id` = ? AND `issuer_user_id` <> ?' +
-                    own.sql,
-                [userId, userId, ...own.params],
+                    own.sql +
+                    open.sql,
+                [userId, userId, ...own.params, ...open.params],
             ),
         ]);
         return Number(issued[0]?.count ?? 0) + Number(delegated[0]?.count ?? 0);
@@ -236,20 +253,15 @@ export class ShareStore extends PuterStore {
             });
         }
         const after = decoded === undefined ? null : String(decoded.appUid);
+        const outbound = this.#outboundApps(userId);
 
         const rows = await this.clients.db.read(
             'SELECT `app_uid`, COUNT(*) AS `count` FROM (' +
-                this.#outboundAppsSql() +
+                outbound.sql +
                 ') AS `outbound`' +
                 (after === null ? '' : ' WHERE `app_uid` > ?') +
                 ' GROUP BY `app_uid` ORDER BY `app_uid` LIMIT ?',
-            [
-                userId,
-                userId,
-                userId,
-                ...(after === null ? [] : [after]),
-                size + 1,
-            ],
+            [...outbound.params, ...(after === null ? [] : [after]), size + 1],
         );
 
         // An app uid rather than a sequence position, so it needn't be sealed.
@@ -267,11 +279,12 @@ export class ShareStore extends PuterStore {
 
     /** How many apps `listOutboundApps` walks. */
     async countOutboundApps(userId) {
+        const outbound = this.#outboundApps(userId);
         const rows = await this.clients.db.read(
             'SELECT COUNT(*) AS `count` FROM (SELECT DISTINCT `app_uid` FROM (' +
-                this.#outboundAppsSql() +
+                outbound.sql +
                 ') AS `outbound`) AS `apps`',
-            [userId, userId, userId],
+            outbound.params,
         );
         return Number(rows[0]?.count ?? 0);
     }
@@ -411,24 +424,27 @@ export class ShareStore extends PuterStore {
      * counts only while the owner's plan covers link sharing.
      *
      * @param {number[]} fsentryIds
+     * @param {number} ownerId Who owns all of them
      * @returns {Promise<Map<number, boolean>>}
      */
-    async getSharedFsentryIds(fsentryIds) {
+    async getSharedFsentryIds(fsentryIds, ownerId) {
         const ids = [
             ...new Set(
                 fsentryIds.map(Number).filter((id) => Number.isFinite(id)),
             ),
         ];
         const shared = new Map();
+        const open = this.#openLinkFilter(ownerId);
         for (let i = 0; i < ids.length; i += SHARED_IDS_CHUNK_SIZE) {
             const chunk = ids.slice(i, i + SHARED_IDS_CHUNK_SIZE);
             const placeholders = chunk.map(() => '?').join(', ');
             const rows = await this.clients.db.read(
                 'SELECT `fsentry_id`, ' +
                     'MAX(CASE WHEN `anyone` IS NULL THEN 1 ELSE 0 END) AS `direct` ' +
-                    `FROM \`share\` WHERE \`fsentry_id\` IN (${placeholders}) ` +
-                    'GROUP BY `fsentry_id`',
-                chunk,
+                    `FROM \`share\` WHERE \`fsentry_id\` IN (${placeholders})` +
+                    open.sql +
+                    ' GROUP BY `fsentry_id`',
+                [...chunk, ...open.params],
             );
             for (const row of rows) {
                 shared.set(Number(row.fsentry_id), Number(row.direct) === 1);
@@ -663,6 +679,8 @@ export class ShareStore extends PuterStore {
             holder_group_id: null,
             anyone: null,
             entry_owner_user_id: null,
+            link_nonce: null,
+            expires_at: null,
         });
     }
 
@@ -960,9 +978,8 @@ export class ShareStore extends PuterStore {
     }
 
     /**
-     * Delete an invite only while it is still unclaimed: once a claim has
-     * named a holder, its grant is being written and the row has to stay to
-     * show it.
+     * Delete an invite only while it is still unclaimed: once a claim has named
+     * a holder, its grant is being written and the row has to stay to show it.
      *
      * @param {string} uid
      */
@@ -988,6 +1005,7 @@ export class ShareStore extends PuterStore {
     // One row per node with `anyone` = 1 and no holder of any kind. Unlike
     // every other row here it is not an index over a permission: nothing in
     // the permission tables stands behind it, and ACLService reads it directly.
+    // With a `link_nonce` it needs no account, and ACLService never reads it.
 
     /** How long after a link is withdrawn reads of its node go to the primary. */
     static REVOKED_LINK_PRIMARY_WINDOW_SECONDS = 30;
@@ -1022,7 +1040,7 @@ export class ShareStore extends PuterStore {
     }
 
     /**
-     * The link share on one node, if any.
+     * The link share on one node, of either kind and expired or not, if any.
      *
      * @param {number} fsentryId
      */
@@ -1040,26 +1058,29 @@ export class ShareStore extends PuterStore {
     }
 
     /**
-     * Link shares on any of `fsentryIds` — a node plus its ancestors.
+     * Working link shares, of both kinds, on any of `fsentryIds` — a node plus
+     * its ancestors.
      *
      * @param {number[]} fsentryIds
+     * @param {number} ownerId Who owns all of them
      */
-    async listAnyoneOnFsentries(fsentryIds) {
+    async listAnyoneOnFsentries(fsentryIds, ownerId) {
         if (fsentryIds.length === 0) return [];
         const placeholders = fsentryIds.map(() => '?').join(', ');
+        const open = this.#openLinkFilter(ownerId);
         const rows = await this.#readAnyone(
             `SELECT * FROM \`share\` WHERE \`fsentry_id\` IN (${placeholders}) ` +
-                'AND `anyone` = 1 ORDER BY `id`',
-            fsentryIds,
+                `AND \`anyone\` = 1${open.sql} ORDER BY \`id\``,
+            [...fsentryIds, ...open.params],
             fsentryIds.map((id) => ShareStore.revokedLinkKey('id', id)),
         );
         return rows.map((r) => this.#normalizeRow(r));
     }
 
     /**
-     * Link shares reaching any of `uuids`, with who owns each node. The ACL
-     * knows an entry's ancestors by uuid rather than row id, so the join is
-     * done here instead of asking it to resolve them first.
+     * Link shares for signed-in accounts reaching any of `uuids`, with who owns
+     * each node. The ACL knows an entry's ancestors by uuid rather than row id,
+     * so the join is done here instead of asking it to resolve them first.
      *
      * @param {string[]} uuids
      * @returns {Promise<
@@ -1074,7 +1095,7 @@ export class ShareStore extends PuterStore {
                 '`fsentries`.`user_id` AS `owner_user_id` FROM `share` ' +
                 'JOIN `fsentries` ON `fsentries`.`id` = `share`.`fsentry_id` ' +
                 `WHERE \`fsentries\`.\`uuid\` IN (${placeholders}) ` +
-                'AND `share`.`anyone` = 1',
+                'AND `share`.`anyone` = 1 AND `share`.`link_nonce` IS NULL',
             uuids,
             uuids.map((uuid) => ShareStore.revokedLinkKey('uuid', uuid)),
         );
@@ -1086,18 +1107,58 @@ export class ShareStore extends PuterStore {
     }
 
     /**
-     * Record a link share, or move the node's existing one to a new mode. One
-     * statement on the (fsentry, anyone) key, so two owners' sessions setting
-     * it at once settle on one row. Null, with nothing written, unless the
-     * issuer owns the node as the statement runs.
+     * A link that needs no account, with its node's uuid. From the primary: a
+     * withdrawn link must not open off a lagging replica.
+     *
+     * @param {string} uid
+     */
+    async getNoAccountLink(uid) {
+        const rows = await this.clients.db.pread(
+            'SELECT `share`.*, `fsentries`.`uuid` AS `entry_uuid` FROM `share` ' +
+                'JOIN `fsentries` ON `fsentries`.`id` = `share`.`fsentry_id` ' +
+                'WHERE `share`.`uid` = ? AND `share`.`anyone` = 1 AND ' +
+                '`share`.`link_nonce` IS NOT NULL LIMIT 1',
+            [uid],
+        );
+        return this.#normalizeRow(rows[0]) ?? null;
+    }
+
+    /**
+     * Record a link share, or move the node's existing one to a new mode or
+     * kind. One statement on the (fsentry, anyone) key, so two owners' sessions
+     * setting it at once settle on one row. Null, with nothing written, unless
+     * the issuer owns the node as the statement runs.
      *
      * @param {object} input
      * @param {number} input.issuerUserId
      * @param {number} input.fsentryId
      * @param {string} input.mode
      * @param {string | null} [input.issuerAppUid]
+     * @param {{
+     *     nonce: string;
+     *     expiresAt?: number | null;
+     *     replace: boolean;
+     * } | null} [input.noAccount]
+     *   Makes it a link that needs no account. A nonce already there stays, and
+     *   so does its link, unless `replace`. The expiry already there stays when
+     *   `expiresAt` is left out. A link that has ended starts over, keeping
+     *   neither. Without this the row is for signed-in accounts, and any nonce
+     *   and expiry are cleared.
+     * @param {{
+     *     link_nonce?: string | null;
+     *     expires_at?: number | null;
+     * } | null} [input.prior]
+     *   The row being changed, as the caller read it, so nodes holding it are
+     *   told when the write ends or re-times its link.
      */
-    async upsertAnyone({ issuerUserId, fsentryId, mode, issuerAppUid = null }) {
+    async upsertAnyone({
+        issuerUserId,
+        fsentryId,
+        mode,
+        issuerAppUid = null,
+        noAccount = null,
+        prior: replaced = null,
+    }) {
         if (!issuerUserId || !fsentryId || !mode) {
             throw new Error(
                 'upsertAnyone: issuerUserId, fsentryId and mode are required',
@@ -1114,17 +1175,39 @@ export class ShareStore extends PuterStore {
             mysql: 'LOCK IN SHARE MODE ',
             postgres: 'FOR SHARE ',
         });
+        const nonce = noAccount?.nonce ?? null;
+        const expiresAt = noAccount?.expiresAt ?? null;
+        const now = Date.now();
+        // Decided in the statement, so two sessions making or renewing the link
+        // at once are both told of the one that stands. The nonce goes first:
+        // MySQL's later assignments see the new `expires_at`.
+        const ended = '`share`.`expires_at` <= ?';
+        const [setNonce, nonceParams] =
+            noAccount && !noAccount.replace
+                ? [
+                      `CASE WHEN ${ended} THEN ? ELSE COALESCE(\`share\`.\`link_nonce\`, ?) END`,
+                      [now, nonce, nonce],
+                  ]
+                : ['?', [nonce]];
+        const [setExpiry, expiryParams] =
+            noAccount && noAccount.expiresAt === undefined
+                ? [
+                      `CASE WHEN ${ended} THEN NULL ELSE \`share\`.\`expires_at\` END`,
+                      [now],
+                  ]
+                : ['?', [expiresAt]];
         const written = await this.clients.db.write(
             'INSERT INTO `share` (`uid`, `issuer_user_id`, `recipient_email`, ' +
-                '`fsentry_id`, `anyone`, `mode`, `data`, ' +
-                '`entry_owner_user_id`, `applied_at`) ' +
-                'SELECT ?, ?, ?, `fsentries`.`id`, 1, ?, ?, ' +
+                '`fsentry_id`, `anyone`, `mode`, `data`, `link_nonce`, ' +
+                '`expires_at`, `entry_owner_user_id`, `applied_at`) ' +
+                'SELECT ?, ?, ?, `fsentries`.`id`, 1, ?, ?, ?, ?, ' +
                 '`fsentries`.`user_id`, CURRENT_TIMESTAMP FROM `fsentries` ' +
                 `WHERE \`fsentries\`.\`id\` = ? AND \`fsentries\`.\`user_id\` = ? ${lock}` +
                 this.clients.db.upsertClause(
                     ['fsentry_id', 'anyone'],
                     ['mode', 'data', 'issuer_user_id'],
-                ),
+                ) +
+                `, \`link_nonce\` = ${setNonce}, \`expires_at\` = ${setExpiry}`,
             [
                 uuidv4(),
                 issuerUserId,
@@ -1132,16 +1215,26 @@ export class ShareStore extends PuterStore {
                 '',
                 mode,
                 data,
+                nonce,
+                expiresAt,
                 fsentryId,
                 issuerUserId,
                 mode,
                 data,
                 issuerUserId,
+                ...nonceParams,
+                ...expiryParams,
             ],
         );
         if (!written.anyRowsAffected) return null;
         // As `upsertActive`: only the primary knows the row this settled on.
-        return this.getAnyone(fsentryId, { primary: true });
+        const row = await this.getAnyone(fsentryId, { primary: true });
+        const changed = (column) =>
+            (replaced?.[column] ?? null) !== (row?.[column] ?? null);
+        if (replaced && (changed('link_nonce') || changed('expires_at'))) {
+            await this.#markLinksRevoked([fsentryId]);
+        }
+        return row;
     }
 
     /**
@@ -1149,10 +1242,15 @@ export class ShareStore extends PuterStore {
      *
      * @param {number} fsentryId
      * @param {string} [entryUuid] The node's uuid; looked up when omitted.
+     * @param {{ requireAccount?: boolean }} [opts] Only a link of this kind.
      */
-    async deleteAnyone(fsentryId, entryUuid) {
+    async deleteAnyone(fsentryId, entryUuid, { requireAccount } = {}) {
+        const kind =
+            requireAccount === undefined
+                ? ''
+                : ` AND \`link_nonce\` IS ${requireAccount ? '' : 'NOT '}NULL`;
         const result = await this.clients.db.write(
-            'DELETE FROM `share` WHERE `fsentry_id` = ? AND `anyone` = 1',
+            `DELETE FROM \`share\` WHERE \`fsentry_id\` = ? AND \`anyone\` = 1${kind}`,
             [fsentryId],
         );
         const removed = result.anyRowsAffected;
@@ -1465,17 +1563,32 @@ export class ShareStore extends PuterStore {
     }
 
     /**
-     * Both outbound halves projected onto their issuing app. Takes the same
-     * three bound user ids as `listOutbound`, in that order.
+     * `WHERE` fragment leaving out links nobody can open: expired ones, and
+     * every link that needs no account while those are off for the owner.
+     *
+     * @param {number} ownerId
      */
-    #outboundAppsSql() {
+    #openLinkFilter(ownerId) {
+        return fileLibraryFor(this.config, ownerId).publicLinks
+            ? {
+                  sql: ' AND (`expires_at` IS NULL OR `expires_at` > ?)',
+                  params: [Date.now()],
+              }
+            : { sql: ' AND `link_nonce` IS NULL', params: [] };
+    }
+
+    /** Both halves of `listOutbound`, projected onto their issuing app. */
+    #outboundApps(userId) {
         const own = this.clients.db.nullCoalesce(this.#issuedByAppExpr(), "''");
-        return (
-            `SELECT ${own} AS \`app_uid\` FROM \`share\` WHERE ` +
-            '`issuer_user_id` = ? AND `fsentry_id` IS NOT NULL UNION ALL ' +
-            `SELECT ${own} AS \`app_uid\` FROM \`share\` WHERE ` +
-            '`entry_owner_user_id` = ? AND `issuer_user_id` <> ?'
-        );
+        const open = this.#openLinkFilter(userId);
+        return {
+            sql:
+                `SELECT ${own} AS \`app_uid\` FROM \`share\` WHERE ` +
+                `\`issuer_user_id\` = ? AND \`fsentry_id\` IS NOT NULL${open.sql} ` +
+                `UNION ALL SELECT ${own} AS \`app_uid\` FROM \`share\` WHERE ` +
+                `\`entry_owner_user_id\` = ? AND \`issuer_user_id\` <> ?${open.sql}`,
+            params: [userId, ...open.params, userId, userId, ...open.params],
+        };
     }
 
     #normalizeRow(row) {
@@ -1487,6 +1600,8 @@ export class ShareStore extends PuterStore {
                 /* keep string */
             }
         }
+        // Postgres reads a bigint back as a string.
+        if (row.expires_at != null) row.expires_at = Number(row.expires_at);
         return row;
     }
 }

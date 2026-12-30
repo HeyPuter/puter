@@ -22,7 +22,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PuterServer } from '../../server.js';
 import { setupTestServer } from '../../testUtil.js';
 import type { JobRunContext } from '../jobs/JobScheduler.js';
-import type { BackgroundTaskService } from './BackgroundTaskService.js';
+import {
+    type BackgroundTaskService,
+    PostponeTask,
+    postponeRun,
+    type PostponedState,
+} from './BackgroundTaskService.js';
+import { databaseNow, passTaskTime } from './backgroundTasksTestUtil.js';
 
 // The test server polls for no jobs, so `invoke` only queues and each test
 // runs the queue itself with `sweep`.
@@ -148,6 +154,69 @@ describe('BackgroundTaskService', () => {
         errors.mockRestore();
 
         expect(states).toEqual([null, { rowDeleted: true }]);
+    });
+
+    it('runs a task again later when its run postpones it', async () => {
+        const errors = quietErrors();
+        const seen: unknown[] = [];
+        const kind = registerKind(async (_payload, ctx) => {
+            seen.push(ctx.state);
+            if (seen.length > 1) return;
+            await ctx.saveState({ step: 1 });
+            throw new PostponeTask(60_000);
+        });
+        await tasks.invoke(kind, 'a', null);
+        const before = await databaseNow(server);
+        await tasks.sweep();
+        await tasks.sweep();
+        const row = await rowOf(kind, 'a');
+        expect(row).toMatchObject({
+            attempts: 0,
+            last_error: 'postponed',
+            lease_token: null,
+        });
+        expect(Number(row!.next_attempt_at)).toBeGreaterThan(before + 50_000);
+        expect(errors).not.toHaveBeenCalled();
+        errors.mockRestore();
+
+        await makeDue(kind);
+        await tasks.sweep();
+        expect(seen).toEqual([null, { step: 1 }]);
+        expect(await rowOf(kind, 'a')).toBeUndefined();
+    });
+
+    it('puts a task off for a week, however often it is queued meanwhile', async () => {
+        const warnings = vi.spyOn(console, 'warn').mockReturnValue();
+        let runs = 0;
+        const kind = registerKind(async (_payload, ctx) => {
+            runs += 1;
+            const state = (ctx.state ?? {}) as PostponedState;
+            await postponeRun(ctx, state, 'test', 'storage down');
+        });
+        const pass = async (ms: number) => {
+            await passTaskTime(server, { kind, ms });
+            await tasks.sweep(kind);
+        };
+        for (let minute = 0; minute < 60; minute++) {
+            await tasks.invoke(kind, 'a', null, { delayMs: 60_000 });
+            await pass(60_000);
+        }
+        expect(runs).toBeLessThan(8);
+
+        runs = 0;
+        await tasks.invoke(kind, 'a', null, { wake: true });
+        await tasks.sweep(kind);
+        expect(runs).toBe(1);
+        await pass(6 * 24 * 60 * 60_000);
+        expect(runs).toBe(2);
+        const { next_attempt_at: dueAt } = (await rowOf(kind, 'a'))!;
+        const waitMs = Number(dueAt) - (await databaseNow(server));
+        expect(waitMs).toBeGreaterThan(55 * 60_000);
+        expect(waitMs).toBeLessThanOrEqual(60 * 60_000);
+        await pass(24 * 60 * 60_000);
+        expect(runs).toBe(3);
+        expect(await rowOf(kind, 'a')).toBeUndefined();
+        warnings.mockRestore();
     });
 
     it('alarms on a task that keeps failing and still retries it', async () => {
@@ -336,7 +405,9 @@ describe('BackgroundTaskService', () => {
             async (_payload, ctx) => {
                 calls += 1;
                 if (calls === 1) {
-                    ctx.signal.addEventListener('abort', () => stop.abort(), { once: true });
+                    ctx.signal.addEventListener('abort', () => stop.abort(), {
+                        once: true,
+                    });
                     await new Promise(() => {});
                 }
             },
@@ -348,12 +419,20 @@ describe('BackgroundTaskService', () => {
             await tasks.invoke(kind, 'a', null);
             await tasks.sweep(kind, { signal: stop.signal });
             expect(calls).toBe(1);
-            await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(
-                expect.stringContaining('did not stop when told to'),
-            ));
-            await vi.waitFor(async () => expect(
-                await server.stores.backgroundTask.listDue(tasks.namespace, [kind], 1),
-            ).toEqual([{ kind, subject: 'a' }]));
+            await vi.waitFor(() =>
+                expect(errors).toHaveBeenCalledWith(
+                    expect.stringContaining('did not stop when told to'),
+                ),
+            );
+            await vi.waitFor(async () =>
+                expect(
+                    await server.stores.backgroundTask.listDue(
+                        tasks.namespace,
+                        [kind],
+                        1,
+                    ),
+                ).toEqual([{ kind, subject: 'a' }]),
+            );
 
             await tasks.sweep(kind);
             expect(calls).toBe(2);

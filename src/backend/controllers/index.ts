@@ -29,9 +29,13 @@ import { HomepageController } from './homepage/HomepageController.js';
 import { HostingController } from './hosting/HostingController.js';
 import { KvShareController } from './kvShare/KvShareController.js';
 import { LegacyFSController } from './fs/LegacyFSController.js';
+import { MetadataController } from './fs/MetadataController.js';
+import { VersionsController } from './fs/VersionsController.js';
 import { NotificationController } from './notification/NotificationController.js';
 import { OIDCController } from './oidc/OIDCController.js';
 import { PuterAIController } from './puterai/PuterAIController.js';
+import { PublicLinkController } from './share/PublicLinkController.js';
+import { PublicLinkPageController } from './share/PublicLinkPageController.js';
 import { ShareController } from './share/ShareController.js';
 import { StaticAssetsController } from './static/StaticAssetsController.js';
 import { StaticPagesController } from './static/StaticPagesController.js';
@@ -52,7 +56,9 @@ export const puterControllers = {
     hosting: HostingController,
     system: SystemController,
     fs: FSController,
+    fsVersions: VersionsController,
     legacyFs: LegacyFSController,
+    fileMetadata: MetadataController,
     puterAi: PuterAIController,
     drivers: DriverController,
     broadcast: BroadcastController,
@@ -60,6 +66,8 @@ export const puterControllers = {
     events: EventsController,
     kvShare: KvShareController,
     share: ShareController,
+    publicLink: PublicLinkController,
+    publicLinkPage: PublicLinkPageController,
     webdav: WebDAVController,
     oidc: OIDCController,
     wisp: WispController,

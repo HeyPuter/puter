@@ -125,13 +125,7 @@ export type PuterMessage = any;
  * `output_config.effort`.
  */
 export type ReasoningEffort =
-    | 'none'
-    | 'minimal'
-    | 'low'
-    | 'medium'
-    | 'high'
-    | 'xhigh'
-    | 'max';
+    'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Normalized tool choice, Anthropic vocabulary. */
 export type ToolChoice =
@@ -238,6 +232,8 @@ export interface ICompleteArguments {
     serviceSpeed?: ServiceSpeed;
     stream?: boolean;
     model: string;
+    /** Original name before routing, or an empty string for a default. */
+    requestedModel?: string;
     test_mode?: boolean;
     tools?: unknown[];
     /** Normalized tool choice; providers map it to their own wire shape. */

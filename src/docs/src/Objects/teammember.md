@@ -15,6 +15,14 @@ The account's identifier. It stays the same when the user changes their username
 
 The account's Puter username.
 
+#### `name` (String | null)
+
+The person's name, as the team's directory sync sent it. `null` when it sent none, or when the team didn't create the account. Sent in the owner's or an admin's own session only.
+
+#### `email` (String | null)
+
+The email address of an account the team created, otherwise `null`. Sent in the owner's or an admin's own session only.
+
 #### `role` (String)
 
 What the account is in the team: `owner`, `admin` or `member`.

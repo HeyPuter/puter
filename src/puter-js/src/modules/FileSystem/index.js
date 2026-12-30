@@ -15,51 +15,31 @@ const LAST_VALID_TS = 'last_valid_ts';
 const SOCKET_RECONNECT_FIRST_DELAY_MS = 1000;
 const SOCKET_RECONNECT_MAX_DELAY_MS = 60_000;
 
-/**
- * Drops what the SDK cache holds for one file: its entry and its folder's
- * listing, under its path and under any other path it's still cached at,
- * since a rename arrives as an update naming only the new path.
- *
- * @param {{ path: string, uid?: string }} file
- */
-const forgetCachedFile = (file) => {
-    const cache = puter._cache;
-    const forget = (filePath) => {
-        cache.del(puter.fsCacheKey('item', filePath));
-        cache.del(puter.fsCacheKey('readdir', path.dirname(filePath)));
-    };
-    forget(file.path);
-    if ( ! file.uid ) return;
-    const itemPrefix = puter.fsCacheKey('item', '');
-    const listingPrefix = puter.fsCacheKey('readdir', '');
-    for ( const key of cache.keys('*') ) {
-        if ( key.startsWith(itemPrefix) ) {
-            if ( cache.get(key)?.uid === file.uid ) forget(key.slice(itemPrefix.length));
-        } else if ( key.startsWith(listingPrefix) ) {
-            const listing = cache.get(key);
-            if ( Array.isArray(listing) && listing.some((entry) => entry?.uid === file.uid) ) {
-                cache.del(key);
-            }
-        }
-    }
-};
+import forgetCachedFile from './utils/forgetCachedFile.js';
 
 // Operations
 import FSItem from '../FSItem.js';
 import copy from './operations/copy.js';
 import deleteFSEntry from './operations/deleteFSEntry.js';
+import getMetadata from './operations/getMetadata.js';
 import getReadURL from './operations/getReadUrl.js';
 import getShareLink from './operations/getShareLink.js';
 import getShares from './operations/getShares.js';
 import listShared from './operations/listShared.js';
 import listSharedByMe from './operations/listSharedByMe.js';
+import listVersions from './operations/listVersions.js';
 import mkdir from './operations/mkdir.js';
 import move from './operations/move.js';
 import read from './operations/read.js';
 import readdir from './operations/readdir.js';
 import readdirSubdomains from './operations/readdirSubdomains.js';
 import rename from './operations/rename.js';
+import restoreVersion from './operations/restoreVersion.js';
 import revokeReadURL from './operations/revokeReadUrl.js';
+import scanMetadata from './operations/scanMetadata.js';
+import search from './operations/search.js';
+import searchCounts from './operations/searchCounts.js';
+import setMetadata from './operations/setMetadata.js';
 import share from './operations/share.js';
 import sign from './operations/sign.js';
 import space from './operations/space.js';
@@ -96,6 +76,17 @@ export class PuterJSFileSystemModule extends PuterModule {
     readdir = readdir;
     readdirSubdomains = readdirSubdomains;
     stat = stat;
+    search = search;
+    searchCounts = searchCounts;
+
+    // Metadata
+    setMetadata = setMetadata;
+    getMetadata = getMetadata;
+    scanMetadata = scanMetadata;
+
+    // Versions
+    listVersions = listVersions;
+    restoreVersion = restoreVersion;
 
     // Sharing
     share = share;

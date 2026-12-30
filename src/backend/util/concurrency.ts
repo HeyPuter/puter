@@ -72,6 +72,57 @@ export async function runWithConcurrencyLimitSettled<TInput, TOutput>(
 }
 
 /**
+ * Room for `max` tasks at a time, over all callers; the rest wait their turn,
+ * longest-waiting first.
+ */
+export class ConcurrencyLimiter {
+    #running = 0;
+    readonly #waiting = new Set<() => void>();
+
+    constructor(private readonly max: number) {}
+
+    /**
+     * Run `task` once there is room. With `wait`, reject with its `makeError()`
+     * when that many `ms` pass without any.
+     */
+    async run<T>(
+        task: () => Promise<T>,
+        wait?: { ms: number; makeError: () => unknown },
+    ): Promise<T> {
+        if (this.#running < this.max) this.#running++;
+        else await this.#turn(wait);
+        try {
+            return await task();
+        } finally {
+            // A waiting task takes this one's place, so the number stays.
+            const [next] = this.#waiting;
+            if (next) next();
+            else this.#running--;
+        }
+    }
+
+    #turn(wait?: { ms: number; makeError: () => unknown }): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const start = () => {
+                clearTimeout(timer);
+                this.#waiting.delete(start);
+                resolve();
+            };
+            const timer =
+                wait &&
+                setTimeout(
+                    () => {
+                        this.#waiting.delete(start);
+                        reject(wait.makeError());
+                    },
+                    Math.max(0, wait.ms),
+                );
+            this.#waiting.add(start);
+        });
+    }
+}
+
+/**
  * For a promise started before the code that needs it: marks it handled, so an
  * early return or throw that never awaits it doesn't leave an unhandled
  * rejection. Its rejection still surfaces where it is awaited.

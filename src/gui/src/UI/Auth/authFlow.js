@@ -122,6 +122,8 @@ const REFUSAL_KEYS = new Map([
     ['captcha_required', 'captcha_required'],
     ['captcha_failed', 'captcha_failed'],
     ['signin_blocked', 'signin_blocked_message'],
+    ['password_mismatch', 'incorrect_password'],
+    ['account_suspended', 'account_suspended_message'],
 ]);
 
 /**

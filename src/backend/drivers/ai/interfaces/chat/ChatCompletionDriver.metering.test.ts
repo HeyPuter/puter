@@ -1640,6 +1640,61 @@ describe('ChatCompletionDriver when the balance runs out', () => {
         expect(usageLine.metadata).toEqual({ usage_limited: true });
     });
 
+    it('refuses a reply of less than one token with 400, not as a lack of credits', async () => {
+        const actor = freeUser() as never;
+        for (const maxTokens of [0, -1, 0.5]) {
+            await expect(
+                withTestActor(
+                    () =>
+                        driver.complete({
+                            model: 'priced',
+                            messages: [{ role: 'user', content: 'go' }],
+                            max_tokens: maxTokens,
+                        }),
+                    actor,
+                ),
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+                message: 'The maximum number of output tokens must be at least 1',
+            });
+        }
+    });
+
+    it.each([
+        {
+            what: 'a short account asking for less than one token',
+            headroom: { balance: 1_500, held: 0 },
+            maxTokens: 0,
+            refusal: { statusCode: 402, legacyCode: 'insufficient_funds' },
+        },
+        {
+            what: 'an account whose running requests hold its credit',
+            headroom: { balance: 1_000_000, held: 999_000 },
+            maxTokens: undefined,
+            refusal: { statusCode: 429, code: 'credits_reserved' },
+        },
+    ])('still refuses $what for its funds', async (c) => {
+        const headroom = vi
+            .spyOn(server.services.metering, 'getUsageHeadroom')
+            .mockResolvedValue(c.headroom);
+        try {
+            await expect(
+                withTestActor(
+                    () =>
+                        driver.complete({
+                            model: 'priced',
+                            messages: [{ role: 'user', content: 'go' }],
+                            max_tokens: c.maxTokens,
+                        }),
+                    freeUser() as never,
+                ),
+            ).rejects.toMatchObject(c.refusal);
+        } finally {
+            headroom.mockRestore();
+        }
+    });
+
     it('refuses with 402, not the retryable 429, when nothing is held', async () => {
         const actor = freeUser() as never;
         const metering = server.services.metering;

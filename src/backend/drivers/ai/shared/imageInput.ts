@@ -28,7 +28,7 @@ import { HttpError } from '../../../core/http/HttpError.js';
 import { secureFetch } from '../../../util/secureHttp.js';
 import { parseDataUri as parseDataUriParts } from '../../util/dataUri.js';
 import { readBoundedBody } from '../../util/fileInput.js';
-import { isUpstreamTimeoutError } from '../../util/upstreamErrors.js';
+import { inputFetchError } from '../../util/upstreamErrors.js';
 
 const MAX_INPUT_IMAGE_BYTES = 30 * 1024 * 1024;
 const INPUT_IMAGE_TIMEOUT_MS = 30_000;
@@ -134,14 +134,7 @@ export async function fetchImageBytes(
         const bytes = await readBoundedBody(res, maxBytes, inputImageTooLarge);
         return { bytes, mime: declaredMime ?? 'image/png', declaredMime };
     } catch (err) {
-        if (isUpstreamTimeoutError(err)) {
-            throw new HttpError(
-                400,
-                `Timed out fetching input image after ${timeoutMs} ms`,
-                { legacyCode: 'bad_request' },
-            );
-        }
-        throw err;
+        throw inputFetchError(err, 'input image', timeoutMs, signal);
     }
 }
 

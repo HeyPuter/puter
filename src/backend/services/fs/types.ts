@@ -127,8 +127,8 @@ export interface WriteRequest {
     guiMetadata?: WriteGuiMetadata;
     /**
      * Server-only. Runs once the body is stored and before the entry is
-     * written; throwing fails the write. A streamed body arrives for as long
-     * as the client takes, so access checked at its start is checked again.
+     * written; throwing fails the write. A streamed body arrives for as long as
+     * the client takes, so access checked at its start is checked again.
      */
     beforeCommit?: () => Promise<void>;
 }
@@ -152,6 +152,7 @@ export interface NormalizedWriteInput {
     thumbnail: string | null | undefined;
     associatedAppId: number | null | undefined;
     overwrite: boolean;
+    expectedUid: string | undefined;
     dedupeName: boolean;
     createMissingParents: boolean;
     immutable: boolean;

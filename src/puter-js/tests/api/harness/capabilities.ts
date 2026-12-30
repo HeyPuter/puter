@@ -64,6 +64,30 @@ const MAPPINGS: CapabilityMapping[] = [
             extensions: [IN_TREE_EXTENSIONS, dir],
         }),
     },
+    {
+        // The in-process object store keeps no versions, so these need an
+        // S3-compatible server and a bucket with versioning switched on.
+        capability: 'fs.versions',
+        envVars: [
+            'PUTER_TEST_VERSIONED_S3_ENDPOINT',
+            'PUTER_TEST_VERSIONED_S3_ACCESS_KEY_ID',
+            'PUTER_TEST_VERSIONED_S3_SECRET_ACCESS_KEY',
+            'PUTER_TEST_VERSIONED_S3_BUCKET',
+        ],
+        configOverrides: ([endpoint, accessKeyId, secretAccessKey, bucket]) => ({
+            s3_bucket: bucket,
+            s3_region: 'us-east-1',
+            s3: {
+                s3Config: {
+                    endpoint,
+                    accessKeyId,
+                    secretAccessKey,
+                    region: 'us-east-1',
+                    forcePathStyle: true,
+                },
+            },
+        }),
+    },
     aiProvider('ai.openai', 'PUTER_TEST_AI_OPENAI_API_KEY', 'openai-completion'),
     aiProvider('ai.claude', 'PUTER_TEST_AI_CLAUDE_API_KEY', 'claude'),
     aiProvider('ai.gemini', 'PUTER_TEST_AI_GEMINI_API_KEY', 'gemini'),
@@ -136,6 +160,7 @@ export const loadPuterJsTestOptions = (
             userHandlers: true,
         },
         kv: { shareHandles: true },
+        fileLibrary: { metadata: true, versions: true, publicLinks: true },
     };
 
     for (const mapping of MAPPINGS) {

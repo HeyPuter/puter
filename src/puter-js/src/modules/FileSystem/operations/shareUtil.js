@@ -12,7 +12,7 @@ import getAbsolutePathForApp from '../utils/getAbsolutePathForApp.js';
  * the link" have no string form: those spellings already mean a person.
  *
  * @param {unknown} value
- * @returns {Array<{ email?: string, username?: string, team?: string, teamHandle?: string, anyone?: true }>}
+ * @returns {Array<{ email?: string, username?: string, team?: string, teamHandle?: string, anyone?: true, requireAccount?: boolean }>}
  */
 export const toShareRecipients = (value) => {
     const list = Array.isArray(value) ? value : [value];
@@ -29,7 +29,14 @@ export const toShareRecipients = (value) => {
             // Object form only: a bare-string spelling would reinterpret
             // strings that already mean something. The literal `true`, so a
             // truthy stray field can't open an item to everyone.
-            if ( record.anyone === true ) return { anyone: true };
+            if ( record.anyone === true ) {
+                return {
+                    anyone: true,
+                    ...(typeof record.requireAccount === 'boolean'
+                        ? { requireAccount: record.requireAccount }
+                        : {}),
+                };
+            }
             return {
                 ...(record.email ? { email: String(record.email) } : {}),
                 ...(record.username ? { username: String(record.username) } : {}),
@@ -93,6 +100,14 @@ export const toShare = (row) => ({
     issuedByApp: /** @type {string | null} */ (row.issued_by_app ?? null),
     // No holder of any kind: every signed-in account with the link.
     ...(row.anyone === true ? { anyone: true } : {}),
+    // Only a link that needs no account carries these.
+    ...(row.requireAccount === undefined
+        ? {}
+        : {
+            requireAccount: Boolean(row.requireAccount),
+            expiresAt: /** @type {string | null} */ (row.expiresAt ?? null),
+        }),
+    ...(row.url ? { url: /** @type {string} */ (row.url) } : {}),
     ...(row.status === 'pending' || row.pending === true
         ? {
             pending: true,

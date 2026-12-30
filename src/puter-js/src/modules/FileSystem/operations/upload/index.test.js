@@ -12,6 +12,7 @@ vi.mock('./legacyBatchUpload.js', () => ({
 }));
 
 import upload from './index.js';
+import { performSignedBatchUpload } from './signedBatchUpload.js';
 import { SPACE_CHECK_MIN_BYTES } from './constants.js';
 
 const origXHR = globalThis.XMLHttpRequest;
@@ -19,9 +20,9 @@ const origPuter = globalThis.puter;
 
 let fs;
 
-const uploadOf = (bytes) => {
+const uploadOf = (bytes, options) => {
     const file = new File(['x'.repeat(bytes)], 'notes.txt', { type: 'text/plain' });
-    return upload.call(fs, file, '/user/dir');
+    return upload.call(fs, file, '/user/dir', options);
 };
 
 beforeEach(() => {
@@ -86,6 +87,18 @@ describe('storage capacity pre-flight', () => {
     it('runs for an upload at the threshold', async () => {
         await expect(uploadOf(SPACE_CHECK_MIN_BYTES)).resolves.toEqual({ uid: 'uploaded' });
         expect(fs.space).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a replacement to the server', async () => {
+        fs.space = vi.fn(async () => ({ capacity: SPACE_CHECK_MIN_BYTES, used: SPACE_CHECK_MIN_BYTES }));
+        // The legacy stub can't take `expectedUid`.
+        performSignedBatchUpload.mockImplementationOnce(async (ctx) => {
+            ctx.resolve({ uid: 'uploaded' });
+            return true;
+        });
+        await expect(uploadOf(SPACE_CHECK_MIN_BYTES, { expectedUid: 'u1' }))
+            .resolves.toEqual({ uid: 'uploaded' });
+        expect(fs.space).not.toHaveBeenCalled();
     });
 
     it('rejects an upload that would exceed the remaining space', async () => {

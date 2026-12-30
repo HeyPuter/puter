@@ -206,7 +206,9 @@ export const createEgressMeteringMiddleware = (
                 if (!actor) return;
 
                 const usages = storageOpUsages(req);
-                const bytes = bodyBytes + estimateHeaderBytes(res);
+                // A body written to a HEAD is dropped, not sent.
+                const sentBytes = req.method === 'HEAD' ? 0 : bodyBytes;
+                const bytes = sentBytes + estimateHeaderBytes(res);
                 usages.push(
                     {
                         usageType: 'egress:bytes',

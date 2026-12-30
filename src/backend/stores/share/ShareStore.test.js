@@ -21,7 +21,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import clusterKeySlot from 'cluster-key-slot';
-import { setupTestServer } from '../../testUtil.ts';
+import { lagReadReplica, setupTestServer } from '../../testUtil.ts';
 import { decodeCursor } from '../../util/pagination.ts';
 import { ShareStore } from './ShareStore.js';
 
@@ -151,7 +151,7 @@ describe('ShareStore', () => {
         const makeEntry = async (owner) => {
             const uuid = uuidv4();
             await server.clients.db.write(
-                'INSERT INTO `fsentries` (`uuid`, `name`, `path`, `user_id`, `is_dir`, `modified`) VALUES (?, ?, ?, ?, 0, ?)',
+                'INSERT INTO `fsentries` (`uuid`, `name`, `path`, `user_id`, `is_dir`, `modified`) VALUES (?, ?, ?, ?, FALSE, ?)',
                 [
                     uuid,
                     `f-${uuid.slice(0, 8)}`,
@@ -340,6 +340,181 @@ describe('ShareStore', () => {
             // The same mode again changes nothing, and is still a success.
             expect(await link(issuer.id, 'write')).toMatchObject({
                 uid: row.uid,
+            });
+        });
+
+        describe('links that need no account', () => {
+            const noAccount = (nonce, over = {}) => ({
+                nonce,
+                expiresAt: null,
+                replace: false,
+                ...over,
+            });
+            const link = (entry, over = {}) =>
+                store.upsertAnyone({
+                    issuerUserId: issuer.id,
+                    fsentryId: entry.id,
+                    mode: 'read',
+                    ...over,
+                });
+
+            it('keeps a nonce until it is replaced, and clears it with the kind', async () => {
+                const entry = await makeEntry(issuer);
+                const expiresAt = Date.now() + 60_000;
+                const made = await link(entry, {
+                    noAccount: noAccount('one', { expiresAt }),
+                });
+                expect(made).toMatchObject({
+                    link_nonce: 'one',
+                    expires_at: expiresAt,
+                });
+                expect(
+                    await link(entry, { noAccount: noAccount('two') }),
+                ).toMatchObject({
+                    uid: made.uid,
+                    link_nonce: 'one',
+                    expires_at: null,
+                });
+                expect(
+                    await link(entry, {
+                        noAccount: noAccount('three', { replace: true }),
+                    }),
+                ).toMatchObject({ uid: made.uid, link_nonce: 'three' });
+                await link(entry, {
+                    noAccount: noAccount('four', { expiresAt }),
+                });
+                expect(await link(entry)).toMatchObject({
+                    uid: made.uid,
+                    link_nonce: null,
+                    expires_at: null,
+                });
+            });
+
+            it('keeps the expiry there when the write names none', async () => {
+                const entry = await makeEntry(issuer);
+                const expiresAt = Date.now() + 60_000;
+                const ask = { nonce: 'one', replace: false };
+                expect(await link(entry, { noAccount: ask })).toMatchObject({
+                    expires_at: null,
+                });
+                await link(entry, { noAccount: { ...ask, expiresAt } });
+                for (const replace of [false, true]) {
+                    expect(
+                        await link(entry, { noAccount: { ...ask, replace } }),
+                    ).toMatchObject({ expires_at: expiresAt });
+                }
+            });
+
+            it('starts an ended link over once, whoever writes next', async () => {
+                const entry = await makeEntry(issuer);
+                const over = { expiresAt: Date.now() - 1 };
+                await link(entry, { noAccount: noAccount('one', over) });
+                const ask = { nonce: 'two', replace: false };
+                expect(await link(entry, { noAccount: ask })).toMatchObject({
+                    link_nonce: 'two',
+                    expires_at: null,
+                });
+                await link(entry, { noAccount: noAccount('two', over) });
+                const expiresAt = Date.now() + 60_000;
+                await link(entry, {
+                    noAccount: { ...ask, nonce: 'three', expiresAt },
+                });
+                expect(
+                    await link(entry, { noAccount: { ...ask, nonce: 'four' } }),
+                ).toMatchObject({ link_nonce: 'three', expires_at: expiresAt });
+            });
+
+            it('is read by its uid, with the item, and by nothing the ACL asks', async () => {
+                const entry = await makeEntry(issuer);
+                const { uid } = await link(entry);
+                expect(await store.getNoAccountLink(uid)).toBeNull();
+                expect(
+                    await store.listAnyoneReaching([entry.uuid]),
+                ).toHaveLength(1);
+
+                await link(entry, { noAccount: noAccount('one') });
+                expect(await store.getNoAccountLink(uid)).toMatchObject({
+                    uid,
+                    link_nonce: 'one',
+                    entry_uuid: entry.uuid,
+                    issuer_user_id: issuer.id,
+                });
+                expect(await store.listAnyoneReaching([entry.uuid])).toEqual(
+                    [],
+                );
+            });
+
+            it('takes signed-in access away at once, whatever a replica still holds', async ({
+                skip,
+            }) => {
+                // A frozen replica is a copy of the SQLite file.
+                skip(
+                    process.env.PUTER_TEST_DB_ENGINE?.toLowerCase() ===
+                        'postgres',
+                );
+                const entry = await makeEntry(issuer);
+                const prior = await link(entry);
+                const replica = await lagReadReplica(server, /share/u, {
+                    mode: 'frozen',
+                });
+                try {
+                    await link(entry, { noAccount: noAccount('one'), prior });
+                    expect(
+                        await store.listAnyoneReaching([entry.uuid]),
+                    ).toEqual([]);
+                } finally {
+                    replica.catchUp();
+                }
+            });
+
+            it('tells peers when a change ends or re-times a link, and only then', async () => {
+                const entry = await makeEntry(issuer);
+                const told = vi.fn();
+                const { event } = server.clients;
+                event.on('outer.share.linksRevoked', told);
+                try {
+                    let prior = await link(entry, {
+                        noAccount: noAccount('one'),
+                        prior: null,
+                    });
+                    prior = await link(entry, {
+                        noAccount: noAccount('two'),
+                        prior,
+                    });
+                    expect(told).not.toHaveBeenCalled();
+                    for (const change of [
+                        { expiresAt: Date.now() + 60_000 },
+                        { replace: true },
+                        null,
+                    ]) {
+                        told.mockClear();
+                        prior = await link(entry, {
+                            noAccount: change && noAccount('three', change),
+                            prior,
+                        });
+                        expect(told).toHaveBeenCalledTimes(1);
+                        expect(told.mock.calls[0][1]).toEqual({
+                            fsentryIds: [entry.id],
+                            uuids: [entry.uuid],
+                        });
+                    }
+                } finally {
+                    event.off('outer.share.linksRevoked', told);
+                }
+            });
+
+            it('drops only the kind asked for', async () => {
+                const entry = await makeEntry(issuer);
+                const drop = (requireAccount) =>
+                    store.deleteAnyone(entry.id, entry.uuid, {
+                        requireAccount,
+                    });
+                await link(entry);
+                expect(await drop(false)).toBe(false);
+                expect(await drop(true)).toBe(true);
+                await link(entry, { noAccount: noAccount('one') });
+                expect(await drop(true)).toBe(false);
+                expect(await drop(false)).toBe(true);
             });
         });
 
@@ -1764,9 +1939,7 @@ describe('ShareStore lookups by a value that is not a string', () => {
     it('match no row', async () => {
         const stores = lookupServer.stores;
         for (const value of [0, 1, true, ['x'], { uid: 'x' }]) {
-            for (const row of [
-                await stores.share.getByUid(value),
-            ])
+            for (const row of [await stores.share.getByUid(value)])
                 expect(row).toBeNull();
         }
     });

@@ -73,6 +73,26 @@ export interface BatchWriteOptions {
      * must be safe to run from the start again. Off by default.
      */
     retryLockConflicts?: boolean;
+    /**
+     * Run the transaction at READ COMMITTED on MySQL. Its default also locks
+     * the gaps beside the rows a DELETE or UPDATE looks for, so writers of
+     * neighbouring rows deadlock. Not for a batch that relies on a range
+     * staying as it read it. Off by default; other engines ignore it.
+     */
+    readCommitted?: boolean;
+}
+
+export interface ReadAloneOptions {
+    /** When to give up, in ms since the epoch, whatever it is waiting for. */
+    deadline?: number;
+}
+
+/** A `readAlone` with a limit that got no answer within it. */
+export class ReadUnansweredError extends Error {
+    constructor(options?: ErrorOptions) {
+        super('The database did not answer in time', options);
+        this.name = 'ReadUnansweredError';
+    }
 }
 
 type SqlJsonPath = readonly [string, ...string[]];
@@ -102,6 +122,35 @@ export class AbstractDatabaseClient extends PuterClient {
         _params: unknown[] = [],
     ): Promise<Record<string, unknown>[]> {
         throw new Error('DatabaseClient.read() not implemented');
+    }
+
+    /**
+     * `read()` on a connection of its own, for a query slow enough to hold up
+     * the ones `read()` may send along with it.
+     *
+     * With a `deadline` the query is one the caller can do without: it is
+     * stopped then, never falls back to the primary, and throws a
+     * `ReadUnansweredError` for want of an answer. This settles once nothing of
+     * it goes on, which can be after the deadline: a caller that has to answer
+     * by then races it, and can tell from it when the database is free again.
+     *
+     * SQLite only looks at the deadline before it starts: it blocks this
+     * process while it reads, which is fine for the single user it serves.
+     */
+    async readAlone(
+        query: string,
+        params: unknown[] = [],
+        { deadline }: ReadAloneOptions = {},
+    ): Promise<Record<string, unknown>[]> {
+        if (deadline !== undefined) this.timeLeft(deadline);
+        return this.read(query, params);
+    }
+
+    /** Whole ms until `deadline`, or a `ReadUnansweredError` past it. */
+    protected timeLeft(deadline: number): number {
+        const ms = Math.ceil(deadline - Date.now());
+        if (ms <= 0) throw new ReadUnansweredError();
+        return ms;
     }
 
     /**

@@ -30,7 +30,7 @@ An object with the following optional properties:
 | Option | Type | Description |
 |--------|------|-------------|
 | `limit` | `Number` | Most accounts in the page. Defaults to 50, up to 200. |
-| `search` | `String` | Keep only the usernames that contain this text. |
+| `search` | `String` | Keep only the usernames that contain this text. In the person's own session on Puter, names and emails are searched too. |
 | `cursor` | `String` | The `cursor` of the previous page, to get the next one. |
 | `stream` | `Boolean` | If `true`, the method returns an async iterator of pages instead of a promise, for use with `for await ... of`. |
 | `includeTotal` | `Boolean` | If `true`, the page includes `total`, the count of accounts across all pages. |

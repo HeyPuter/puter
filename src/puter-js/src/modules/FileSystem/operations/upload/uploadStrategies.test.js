@@ -332,6 +332,43 @@ describe('a backend without signed writes', () => {
     });
 });
 
+describe('a write that expects a certain file', () => {
+    const expecting = { overwrite: true, expectedUid: 'uid-of-notes' };
+
+    it('says which one, and passes on the refusal', async () => {
+        signedBackend();
+        await uploadTo(fileOf('hello', 'notes.txt'), expecting);
+        expect(jsonSent('/fs/startBatchWrite')[0][0].fileMetadata).toMatchObject({ path: '/alice/docs/notes.txt', expectedUid: 'uid-of-notes' });
+
+        routes['/fs/startBatchWrite'] = () => ({ status: 409, body: { code: 'write_target_changed', message: 'Another file' } });
+        routes['/batch'] = () => ({ body: { results: [{ uid: 'legacy-file' }] } });
+        expect(await rejectionOf(uploadTo(fileOf('hello', 'notes.txt'), expecting))).toMatchObject({ status: 409, code: 'write_target_changed' });
+        expect(sent('/batch')).toHaveLength(0);
+    });
+
+    it('passes on a refusal that comes after the upload', async () => {
+        signedBackend();
+        routes['/fs/completeBatchWrite'] = () => ({ status: 409, body: { code: 'write_target_changed', message: 'Another file' } });
+        routes['/fs/completeWrite'] = () => ({ status: 404, body: { code: 'not_found', message: 'Upload session was not found' } });
+        expect(await rejectionOf(uploadTo(fileOf('hello', 'notes.txt'), expecting))).toMatchObject({ status: 409, code: 'write_target_changed' });
+    });
+
+    it('leaves the error of other writes as the last try gave it', async () => {
+        signedBackend();
+        routes['/fs/completeBatchWrite'] = () => ({ status: 503, body: { code: 'unavailable', message: 'Try again' } });
+        routes['/fs/completeWrite'] = () => ({ status: 400, body: { code: 'storage_limit_reached', message: 'Full' } });
+        expect(await rejectionOf(uploadTo(fileOf('hello', 'notes.txt'), { overwrite: true }))).toMatchObject({ code: 'storage_limit_reached' });
+    });
+
+    it('is not sent where that can’t be checked', async () => {
+        routes['/batch'] = () => ({ body: { results: [{ uid: 'legacy-file' }] } });
+        for ( let i = 0; i < 2; i++ ) {
+            expect(await rejectionOf(uploadTo(fileOf('hello', 'notes.txt'), expecting))).toMatchObject({ code: 'expected_uid_unsupported' });
+        }
+        expect(sent('/batch')).toHaveLength(0);
+    });
+});
+
 describe('legacy upload', () => {
     beforeEach(() => {
         fs.signedBatchWriteSupported = false;

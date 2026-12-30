@@ -94,6 +94,7 @@ module.exports = async (options = {}) => {
         ],
         'apps-embed': './src/appsEmbed.js',
         'feedback-embed': './src/feedbackEmbed.js',
+        'public-link': './src/publicLinkPage.js',
     };
     config.output = {
         path: path.resolve(__dirname, '../dist'),

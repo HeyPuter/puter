@@ -63,12 +63,12 @@ describe('BackgroundTaskStore', () => {
 
     it('holds a delayed task back, and moves it up when queued again sooner', async () => {
         const at = [`ns-${randomUUID()}`, 'test.kind', randomUUID()] as const;
-        await store.enqueue(...at, '{"n":1}', 60_000);
+        await store.enqueue(...at, '{"n":1}', { delayMs: 60_000 });
         expect(await store.listDue(at[0], [at[1]], 10)).toEqual([]);
         expect(await claimAs(at, 'early')).toBe(false);
 
         // A later time changes nothing; a sooner one does.
-        await store.enqueue(...at, '{"n":2}', 120_000);
+        await store.enqueue(...at, '{"n":2}', { delayMs: 120_000 });
         expect(await store.listDue(at[0], [at[1]], 10)).toEqual([]);
         await store.enqueue(...at, '{"n":3}');
 
@@ -91,6 +91,35 @@ describe('BackgroundTaskStore', () => {
         const before = (await rowOf(held))?.next_attempt_at;
         await store.enqueue(...held, '{}');
         expect((await rowOf(held))?.next_attempt_at).toBe(before);
+    });
+
+    it('leaves the wait of a task that was put off alone, unless told to wake it', async () => {
+        const isDue = async (at: readonly [string, string, string]) =>
+            (await store.listDue(at[0], [at[1]], 10)).length === 1;
+        for (const error of [null, 'storage down']) {
+            const at = await queued();
+            await claimAs(at, 'first');
+            await store.release(...at, 'first', { delayMs: 0, error });
+            await claimAs(at, 'second');
+            await store.release(...at, 'second', {
+                delayMs: 60_000,
+                error: null,
+                postponed: true,
+            });
+            await store.enqueue(...at, '{}');
+            expect(await isDue(at)).toBe(false);
+            await store.enqueue(...at, '{}', { wake: true });
+            expect(await isDue(at)).toBe(true);
+        }
+
+        const failed = await queued();
+        await claimAs(failed, 'first');
+        await store.release(...failed, 'first', {
+            delayMs: 60_000,
+            error: 'storage down',
+        });
+        await store.enqueue(...failed, '{}', { wake: true });
+        expect(await isDue(failed)).toBe(false);
     });
 
     it('lists only the kinds asked for, in their own namespace', async () => {
@@ -173,6 +202,17 @@ describe('BackgroundTaskStore', () => {
 
         expect((await rowOf(at))?.attempts).toBe(0);
         expect(await claimAs(at, 'second')).toBe(true);
+    });
+
+    it('cancels a task nobody holds, tried before or not', async () => {
+        const at = await queued();
+        await claimAs(at, 'first');
+        await store.cancel(...at);
+        expect(await store.readClaimed(...at, 'first')).not.toBeNull();
+
+        await store.release(...at, 'first', { delayMs: 60_000, error: 'x' });
+        await store.cancel(...at);
+        expect(await rowOf(at)).toBeUndefined();
     });
 
     it('drops the row when the work is done', async () => {

@@ -144,7 +144,7 @@ describe('UIWindowEmailConfirmationRequired', () => {
 
         expect(win().find('.error').text()).toBe(shown);
         expect(win().find('.digit-input').prop('disabled')).toBe(false);
-        expect(win().find('.email-confirm-btn').text()).toBe('Confirm Email');
+        expect(win().find('.email-confirm-btn').text()).toBe('email_confirm_btn');
         expect(await settled(result)).toBe(PENDING);
     });
 

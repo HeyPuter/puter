@@ -362,6 +362,22 @@
     // existing team always pass. Unset means everyone, gated by `teams_ui`.
     // "teams_allowed_email_domains": ["puter.com"],
 
+    // ── File library ────────────────────────────────────────────────────
+    // Each part is off unless set to true; off, its routes answer 404 and
+    // nothing is indexed or recorded for it.
+    //   metadata    — values on files and folders, and filtered search.
+    //   versions    — list, read and restore earlier versions of a file. Needs
+    //                 a bucket with versioning on.
+    //   publicLinks — links that open a file without an account.
+    //   userIds     — only for these accounts and their files. Unset means
+    //                 every account.
+    // "fileLibrary": { "metadata": true, "versions": true, "publicLinks": true },
+    //
+    // Have browsers check a hosted file before reusing their copy, so a replaced
+    // file shows at once. Costs a request per file on repeat visits. `true` for
+    // every site, or a list of account ids.
+    // "hostingRevalidate": true,
+
     // ── Notifications ───────────────────────────────────────────────────
     // How long a notification is kept, in days from creation. Acknowledged or
     // not, a row past this is swept. Off by default; any value above 0 arms

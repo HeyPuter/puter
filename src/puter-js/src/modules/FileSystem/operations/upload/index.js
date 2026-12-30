@@ -148,8 +148,10 @@ const uploadImpl = async function (items, dirPath, options = {}) {
         // is a fixed cost on every write, while the upload it would have avoided
         // is small, and the server still rejects an over-quota write with
         // NOT_ENOUGH_SPACE (handled by `error` above).
+        // Skipped for a replacement: only the server knows the size of the file
+        // being replaced and whose storage it counts against.
         let storage;
-        if ( puter.env !== 'web' && totalSize >= SPACE_CHECK_MIN_BYTES ) {
+        if ( puter.env !== 'web' && ! options.expectedUid && totalSize >= SPACE_CHECK_MIN_BYTES ) {
             try {
                 storage = await this.space();
                 if ( storage.capacity - storage.used < totalSize ) {
@@ -199,6 +201,12 @@ const uploadImpl = async function (items, dirPath, options = {}) {
                 if ( settled ) {
                     return;
                 }
+            }
+
+            // `expectedUid` is for the desktop's Replace and isn't in the types. The
+            // legacy endpoint would write over whatever is at the path.
+            if ( options.expectedUid ) {
+                return error({ code: 'expected_uid_unsupported', message: 'This server cannot check `expectedUid`.' });
             }
 
             performLegacyBatchUpload.call(this, ctx);

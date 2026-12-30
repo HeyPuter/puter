@@ -98,6 +98,9 @@ const identify = (share, bucket) => {
     // it can only be changed there.
     if ( share.anyone ) {
         if ( bucket !== 'inherited' ) return null;
+        if ( share.requireAccount === false ) {
+            return { key: 'anyone:no-account', name: i18n('library_link_public', [], false), teamUid: null };
+        }
         return { key: 'anyone', name: i18n('share_row_anyone', [], false), teamUid: null };
     }
     const team = share.holderTeam;
@@ -255,21 +258,47 @@ export const aggregateOwners = (owners) => {
 };
 
 /**
+ * The `public` state for shares that are all links needing no account.
+ *
+ * @param {Object[]} shares - From a listing, or from the call that made them
+ */
+export const publicLinkState = (shares) => {
+    const expiries = shares.map((share) => share.expiresAt ?? null);
+    return {
+        access: 'public',
+        mode: 'read',
+        urls: shares.map((share) => share.url).filter(Boolean),
+        expiresAt: expiries[0] ?? null,
+        expiryMixed: expiries.some((expiry) => expiry !== expiries[0]),
+    };
+};
+
+/**
  * Where the selection stands on "anyone with the link": `restricted` when no
  * item is open, `anyone` (with the one mode, or null when they disagree) when
  * every item is, `mixed` in between. Only a link share on the item itself
  * counts — one inherited from a folder above is that folder's.
  *
+ * `public` is every item having a link that needs no account, with those
+ * links' addresses and expiry. Items open by different kinds are `mixed`.
+ *
  * @param {string[]} paths - The items the dialog covers
  * @param {Map<string, Object[]>} sharesByPath - Each item's `getShares` result
- * @returns {{ access: 'restricted'|'anyone'|'mixed', mode: string|null }}
+ * @returns {{ access: 'restricted'|'anyone'|'public'|'mixed', mode: string|null, mixedKinds?: boolean, urls?: string[], expiresAt?: string|number|null, expiryMixed?: boolean }}
  */
 export const linkShareState = (paths, sharesByPath) => {
-    const modes = paths.map((item_path) =>
+    const links = paths.map((item_path) =>
         (sharesByPath.get(item_path) ?? []).find(
             (share) => share?.anyone && ! share.inheritedFrom,
-        )?.mode ?? null,
+        ),
     );
+    const no_account = links.filter((share) => share?.requireAccount === false);
+    if ( no_account.length > 0 ) {
+        return no_account.length === links.length
+            ? publicLinkState(links)
+            : { access: 'mixed', mode: null, mixedKinds: links.every(Boolean) };
+    }
+    const modes = links.map((share) => share?.mode ?? null);
     if ( modes.length === 0 || modes.every((mode) => mode === null) ) {
         return { access: 'restricted', mode: null };
     }

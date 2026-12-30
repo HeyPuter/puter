@@ -32,8 +32,10 @@ import {
     isIncompleteBodyError,
     SIGNED_UPLOAD_CONCURRENCY,
     isMissingObjectError,
+    isMissingVersionError,
     isRejectedPartsError,
     S3ObjectStore,
+    singleByteRange,
     UploadBodyStalledError,
 } from './S3ObjectStore.js';
 
@@ -212,6 +214,43 @@ describe('isMissingObjectError', () => {
     });
 });
 
+describe('isMissingVersionError', () => {
+    const failed = (name: string, status: number, Code?: string) => ({
+        name,
+        Code,
+        $metadata: { httpStatusCode: status },
+    });
+
+    it.each([
+        [
+            'a version that is gone',
+            failed('NoSuchVersion', 404, 'NoSuchVersion'),
+        ],
+        ['a malformed id', failed('InvalidArgument', 400, 'InvalidArgument')],
+        [
+            'a delete marker',
+            failed('MethodNotAllowed', 405, 'MethodNotAllowed'),
+        ],
+        ['a HEAD of one that is gone', failed('NotFound', 404)],
+        ['a HEAD with a malformed id', failed('Unknown', 400)],
+    ])('is true for %s', (_what, error) => {
+        expect(isMissingVersionError(error)).toBe(true);
+    });
+
+    it('is false when the store refused or failed', () => {
+        for (const error of [
+            failed('AccessDenied', 403, 'AccessDenied'),
+            failed('InvalidObjectState', 403, 'InvalidObjectState'),
+            failed('InvalidRequest', 400, 'InvalidRequest'),
+            failed('SlowDown', 503, 'SlowDown'),
+            new Error('socket hang up'),
+            null,
+        ]) {
+            expect(isMissingVersionError(error)).toBe(false);
+        }
+    });
+});
+
 describe('isIncompleteBodyError', () => {
     it('reads a short upload body off name or Code', () => {
         expect(isIncompleteBodyError({ name: 'IncompleteBody' })).toBe(true);
@@ -224,6 +263,30 @@ describe('isIncompleteBodyError', () => {
         expect(isIncompleteBodyError(new Error('socket hang up'))).toBe(false);
         expect(isIncompleteBodyError(null)).toBe(false);
         expect(isIncompleteBodyError('IncompleteBody')).toBe(false);
+    });
+});
+
+describe('singleByteRange', () => {
+    it.each([
+        ['bytes=0-0', 'bytes=0-0'],
+        ['bytes=5-', 'bytes=5-'],
+        ['bytes=-5', 'bytes=-5'],
+        [' Bytes=2-4 ', 'bytes=2-4'],
+    ])('keeps %j', (header, range) => {
+        expect(singleByteRange(header)).toBe(range);
+    });
+
+    it.each([
+        undefined,
+        '',
+        'x',
+        'bytes=',
+        'bytes=-',
+        'bytes=5-1',
+        'bytes=0-1,3-4',
+        'items=0-1',
+    ])('ignores %j', (header) => {
+        expect(singleByteRange(header)).toBeUndefined();
     });
 });
 
@@ -1020,6 +1083,56 @@ describe('S3ObjectStore telling a stalled upload body from a store failure', () 
     });
 });
 
+describe('S3ObjectStore with a body that ends short of its length', () => {
+    /** A store that reads the whole body, then never answers. */
+    const silentUpload = (size: number, body: Readable) => {
+        const { store, send } = makeFakeStore({ maxSingleUploadSize: 100 });
+        send.mockImplementation((async (
+            command: { input: { Body: Readable } },
+            { abortSignal }: { abortSignal: AbortSignal },
+        ) => {
+            for await (const _chunk of command.input.Body) {
+                // drain
+            }
+            if (!abortSignal.aborted) {
+                await new Promise((_, reject) => {
+                    abortSignal.addEventListener('abort', () =>
+                        reject(abortSignal.reason),
+                    );
+                });
+            }
+            throw abortSignal.reason;
+        }) as never);
+        return store.uploadFromServer(
+            {
+                bucket,
+                objectKey: 'k',
+                contentType: 'text/plain',
+                body,
+                sizeHint: size,
+                streamedSize: () => 3,
+            },
+            region,
+        );
+    };
+
+    it('fails without waiting for the store', async () => {
+        const failure = silentUpload(5, Readable.from([Buffer.from('abc')]));
+        await expect(failure).rejects.toSatisfy(isIncompleteBodyError);
+    });
+
+    it('keeps the error of a source that failed part way', async () => {
+        const lost = new Error('source went away');
+        const body = Readable.from(
+            (async function* () {
+                yield Buffer.from('abc');
+                throw lost;
+            })(),
+        );
+        await expect(silentUpload(5, body)).rejects.toBe(lost);
+    });
+});
+
 describe('S3ObjectStore failure handling', () => {
     it('aborts the multipart upload and rethrows when a part upload fails', async () => {
         const { store: fake, sent } = makeFakeStore({
@@ -1566,7 +1679,7 @@ describe('S3ObjectStore object versions', () => {
             respond: () => ({ ContentLength: 3, VersionId: 'v1' }),
         });
 
-        expect(await fake.headObject(bucket, 'k', region)).toEqual({
+        expect(await fake.headObject(bucket, 'k', region)).toMatchObject({
             size: 3,
             versionId: 'v1',
         });
@@ -1574,7 +1687,7 @@ describe('S3ObjectStore object versions', () => {
 
     it('names no version in a bucket that keeps none', async () => {
         expect(await upload(store(), 'abc')).toBeUndefined();
-        expect(await store().headObject(bucket, 'k', region)).toEqual({
+        expect(await store().headObject(bucket, 'k', region)).toMatchObject({
             size: 3,
             versionId: undefined,
         });
@@ -1715,6 +1828,215 @@ describe('S3ObjectStore batching and command shapes', () => {
         ]);
     });
 
+    it('copies and looks at the version asked for', async () => {
+        const { store: fake, sent } = makeFakeStore({});
+        await fake.copyObject(
+            {
+                sourceBucket: 'b',
+                sourceKey: 'k 1',
+                sourceVersionId: 'v+/1',
+                destinationBucket: 'b',
+                destinationKey: 'dst',
+            },
+            region,
+        );
+        await fake.headObject('b', 'k', region, 'v1');
+        await fake.headObject('b', 'k', region);
+
+        expect(sent.map(({ input }) => input)).toEqual([
+            {
+                Bucket: 'b',
+                Key: 'dst',
+                CopySource: 'b/k%201?versionId=v%2B%2F1',
+            },
+            { Bucket: 'b', Key: 'k', VersionId: 'v1' },
+            { Bucket: 'b', Key: 'k' },
+        ]);
+    });
+
+    it('marks a copy of any size, and reads the mark back', async () => {
+        const metadata = { mark: 'm1' };
+        const { store: fake, sent } = makeFakeStore({
+            respond: ({ name }) => {
+                if (name === 'CreateMultipartUploadCommand') {
+                    return { UploadId: 'u' };
+                }
+                if (name === 'HeadObjectCommand') return { Metadata: metadata };
+                return { CopyPartResult: { ETag: 'e' } };
+            },
+        });
+        for (const size of [1, S3ObjectStore.MAX_SINGLE_COPY_BYTES + 1]) {
+            sent.length = 0;
+            await fake.copyObjectOfAnySize(
+                {
+                    sourceBucket: 'b',
+                    sourceKey: 'k',
+                    destinationBucket: 'b',
+                    destinationKey: 'dst',
+                    metadataDirective: 'REPLACE',
+                    metadata,
+                },
+                region,
+                size,
+            );
+            expect(sent[0]?.input.Metadata).toEqual(metadata);
+        }
+        expect((await fake.headObject('b', 'dst', region)).metadata).toEqual(
+            metadata,
+        );
+    });
+
+    it('returns the version each upload and copy was stored as', async () => {
+        let stored = 0;
+        const { store: fake } = makeFakeStore({
+            respond: ({ name }) => {
+                if (name === 'CreateMultipartUploadCommand') {
+                    return { UploadId: 'u' };
+                }
+                if (name === 'UploadPartCommand') return { ETag: 'e' };
+                return { VersionId: `v${++stored}` };
+            },
+        });
+        const upload = (from: typeof fake, body: string) =>
+            from.uploadFromServer(
+                { bucket, objectKey: 'k', contentType: 'text/plain', body },
+                region,
+            );
+        expect(await upload(fake, 'small')).toBe('v1');
+        expect(await upload(fake, 'past the single-request size')).toBe('v2');
+        expect(
+            await fake.completeMultipartUpload(
+                {
+                    bucket,
+                    objectKey: 'k',
+                    multipartUploadId: 'u',
+                    parts: [{ partNumber: 1, etag: 'e' }],
+                },
+                region,
+            ),
+        ).toBe('v3');
+        const copy = {
+            sourceBucket: bucket,
+            sourceKey: 'k',
+            destinationBucket: bucket,
+            destinationKey: 'dst',
+        };
+        expect(await fake.copyObjectOfAnySize(copy, region, 1)).toBe('v4');
+
+        const { store: unversioned } = makeFakeStore({});
+        expect(await upload(unversioned, 'small')).toBeUndefined();
+    });
+
+    it('tells an archived object from one that was retrieved', async () => {
+        const archived = async (response: Record<string, unknown>) => {
+            const { store: fake } = makeFakeStore({ respond: () => response });
+            return (await fake.headObject('b', 'k', region)).archived;
+        };
+        expect(await archived({})).toBe(false);
+        expect(await archived({ StorageClass: 'STANDARD_IA' })).toBe(false);
+        expect(await archived({ StorageClass: 'GLACIER_IR' })).toBe(false);
+        expect(await archived({ StorageClass: 'DEEP_ARCHIVE' })).toBe(true);
+        expect(
+            await archived({
+                StorageClass: 'GLACIER',
+                Restore: 'ongoing-request="true"',
+            }),
+        ).toBe(true);
+        expect(
+            await archived({
+                StorageClass: 'GLACIER',
+                Restore:
+                    'ongoing-request="false", expiry-date="Fri, 21 Dec 2029 00:00:00 GMT"',
+            }),
+        ).toBe(false);
+        expect(
+            await archived({
+                StorageClass: 'INTELLIGENT_TIERING',
+                ArchiveStatus: 'ARCHIVE_ACCESS',
+            }),
+        ).toBe(true);
+    });
+
+    it('remembers for a while that a bucket keeps versions', async () => {
+        const answers: unknown[] = [
+            {},
+            { Status: 'Enabled' },
+            { Status: 'Suspended' },
+        ];
+        const { store: fake, sent } = makeFakeStore({
+            respond: () => answers.shift(),
+        });
+        const ask = () => fake.bucketVersioning('b', region);
+        vi.useFakeTimers();
+        try {
+            // Not that it keeps none.
+            expect(await ask()).toBe('none');
+            expect(await ask()).toBe('enabled');
+            expect(await ask()).toBe('enabled');
+            expect(sent).toHaveLength(2);
+            vi.advanceTimersByTime(60 * 60_000);
+            expect(await ask()).toBe('suspended');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('asks again within minutes about a bucket it was not allowed to', async () => {
+        let allowed = false;
+        const { store: fake, sent } = makeFakeStore({
+            respond: () => {
+                if (allowed) return { Status: 'Enabled' };
+                throw Object.assign(new Error('no'), {
+                    $metadata: { httpStatusCode: 403 },
+                });
+            },
+        });
+        const ask = () => fake.bucketVersioning('b', region);
+        const consoleWarn = vi
+            .spyOn(console, 'warn')
+            .mockImplementation(() => undefined);
+        vi.useFakeTimers();
+        try {
+            expect(await ask()).toBe('unknown');
+            allowed = true;
+            expect(await ask()).toBe('unknown');
+            expect(sent).toHaveLength(1);
+            vi.advanceTimersByTime(5 * 60_000);
+            expect(await ask()).toBe('enabled');
+        } finally {
+            vi.useRealTimers();
+            consoleWarn.mockRestore();
+        }
+    });
+
+    it('deletes one version when given it', async () => {
+        const { store: fake, sent } = makeFakeStore({});
+        await fake.deleteObject('b', 'k', region, 'v1');
+        await fake.deleteObject('b', 'k', region);
+        expect(sent.map(({ input }) => input)).toEqual([
+            { Bucket: 'b', Key: 'k', VersionId: 'v1' },
+            { Bucket: 'b', Key: 'k' },
+        ]);
+    });
+
+    it('does not know of a bucket it may not ask about', async () => {
+        const failing = (status: number) =>
+            makeFakeStore({
+                respond: () => {
+                    throw Object.assign(new Error('no'), {
+                        $metadata: { httpStatusCode: status },
+                    });
+                },
+            }).store.bucketVersioning('b', region);
+        const consoleWarn = vi
+            .spyOn(console, 'warn')
+            .mockImplementation(() => undefined);
+        expect(await failing(403)).toBe('unknown');
+        expect(await failing(501)).toBe('none');
+        await expect(failing(503)).rejects.toThrow('no');
+        consoleWarn.mockRestore();
+    });
+
     describe('copy past the single-request cap', () => {
         const GIB = 1024 * 1024 * 1024;
         const overCap = S3ObjectStore.MAX_SINGLE_COPY_BYTES + 1;
@@ -1737,6 +2059,34 @@ describe('S3ObjectStore batching and command shapes', () => {
             );
 
             expect(names(sent)).toEqual(['CopyObjectCommand']);
+        });
+
+        it('names the version on every part', async () => {
+            const { store: fake, sent } = makeFakeStore({
+                partSize: 4 * GIB,
+                respond: ({ name }) => {
+                    if (name === 'CreateMultipartUploadCommand') {
+                        return { UploadId: 'copy-1' };
+                    }
+                    if (name === 'UploadPartCopyCommand') {
+                        return { CopyPartResult: { ETag: 'e' } };
+                    }
+                    return { VersionId: 'stored' };
+                },
+            });
+            expect(
+                await fake.copyObjectOfAnySize(
+                    { ...copyInput, sourceVersionId: 'v1' },
+                    region,
+                    overCap,
+                ),
+            ).toBe('stored');
+            expect(
+                partCopies(sent).map(({ input }) => input.CopySource),
+            ).toEqual([
+                'src-bucket/big%20file?versionId=v1',
+                'src-bucket/big%20file?versionId=v1',
+            ]);
         });
 
         it('copies part by part and completes with every part', async () => {
@@ -1805,6 +2155,77 @@ describe('S3ObjectStore batching and command shapes', () => {
             });
         });
 
+        it('copies one part after another, as many at a time as asked for', async () => {
+            let running = 0;
+            let most = 0;
+            const { store: fake, sent } = makeFakeStore({
+                partSize: GIB / 2,
+                respond: async ({ name, input }) => {
+                    if (name === 'CreateMultipartUploadCommand') {
+                        return { UploadId: 'copy-1' };
+                    }
+                    if (name !== 'UploadPartCopyCommand') return {};
+                    most = Math.max(most, ++running);
+                    const part = Number(input.PartNumber);
+                    // Later parts are done first.
+                    await new Promise((done) => setTimeout(done, 20 - part));
+                    running--;
+                    return { CopyPartResult: { ETag: `etag-${part}` } };
+                },
+            });
+            await fake.copyObjectOfAnySize(copyInput, region, overCap);
+            expect(most).toBe(1);
+            sent.length = 0;
+            await fake.copyObjectOfAnySize(copyInput, region, overCap, {
+                partsAtOnce: 4,
+            });
+            expect(most).toBe(4);
+            const parts = partCopies(sent).length;
+            expect(parts).toBe(11);
+            expect(sent.at(-1)?.input.MultipartUpload).toEqual({
+                Parts: Array.from({ length: parts }, (_, i) => ({
+                    PartNumber: i + 1,
+                    ETag: `etag-${i + 1}`,
+                })),
+            });
+        });
+
+        it('gives up after a failed part, once those under way are done', async () => {
+            let running = 0;
+            let atAbort: number | undefined;
+            const { store: fake, sent } = makeFakeStore({
+                partSize: GIB / 2,
+                respond: async ({ name, input }) => {
+                    if (name === 'CreateMultipartUploadCommand') {
+                        return { UploadId: 'copy-1' };
+                    }
+                    if (name === 'AbortMultipartUploadCommand') {
+                        atAbort = running;
+                    }
+                    if (name !== 'UploadPartCopyCommand') return {};
+                    if (input.PartNumber === 1) throw new Error('slow down');
+                    running++;
+                    await new Promise((done) => setTimeout(done, 10));
+                    running--;
+                    return { CopyPartResult: { ETag: 'e' } };
+                },
+            });
+            await expect(
+                fake.copyObjectOfAnySize(copyInput, region, overCap),
+            ).rejects.toThrow('slow down');
+            expect(partCopies(sent)).toHaveLength(1);
+            sent.length = 0;
+            await expect(
+                fake.copyObjectOfAnySize(copyInput, region, overCap, {
+                    partsAtOnce: 4,
+                }),
+            ).rejects.toThrow('slow down');
+            expect(partCopies(sent)).toHaveLength(4);
+            // A part that lands after that would be kept.
+            expect(atAbort).toBe(0);
+            expect(names(sent).at(-1)).toBe('AbortMultipartUploadCommand');
+        });
+
         it('grows the part size so the copy fits in ten thousand parts', async () => {
             const { store: fake, sent } = makeFakeStore({
                 partSize: 5,
@@ -1858,12 +2279,9 @@ describe('S3ObjectStore batching and command shapes', () => {
             await expect(
                 fake.copyObjectOfAnySize(copyInput, region, overCap),
             ).rejects.toThrow('Copy returned no ETag for part 1');
-            expect(names(sent)).toEqual([
-                'CreateMultipartUploadCommand',
-                'UploadPartCopyCommand',
-                'AbortMultipartUploadCommand',
-            ]);
-            expect(sent[2]?.input).toEqual({
+            expect(names(sent).at(-1)).toBe('AbortMultipartUploadCommand');
+            expect(names(sent)).not.toContain('CompleteMultipartUploadCommand');
+            expect(sent.at(-1)?.input).toEqual({
                 Bucket: 'dst-bucket',
                 Key: 'dst',
                 UploadId: 'copy-3',

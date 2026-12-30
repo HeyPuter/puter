@@ -137,6 +137,33 @@ describe('TabHome Open Desktop card', () => {
     });
 });
 
+describe('TabHome plan card', () => {
+    const render = async (answer, user = {}) => {
+        document.body.innerHTML = `<div class="window">${TabHome.html()}</div>`;
+        window.user = user;
+        globalThis.puter = { authToken: 't' };
+        globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => answer }));
+        const $el_window = $('.window');
+        await TabHome._renderPlanCard($el_window);
+        const text = (name) => $el_window.find(`.bento-plan-${name}`).text();
+        return { name: text('name'), badge: text('badge'), link: $el_window.find('.bento-plan-upgrade').css('display') !== 'none' };
+    };
+    const TEAM_PLAN = { subscription: null, teamPlan: { name: 'Corporate' } };
+
+    it("names a plan the account's team was given", async () => {
+        expect(await render({ subscription: null })).toEqual({ name: 'free', badge: 'plan_upgrade_hint', link: true });
+        // An owner may still buy a plan; a seat may not.
+        expect(await render(TEAM_PLAN)).toEqual({ name: 'Corporate', badge: 'plan_current', link: true });
+        expect(await render(TEAM_PLAN, { team: { uid: 't-1', name: 'Acme' } }))
+            .toEqual({ name: 'Corporate', badge: 'plan_current', link: false });
+    });
+
+    it('shows a bought plan over it', async () => {
+        const subscription = { tier: 'basic', status: 'active', offering: { name_en: 'Basic' } };
+        expect((await render({ ...TEAM_PLAN, subscription })).name).toBe('Basic');
+    });
+});
+
 describe('formatTrialEnd', () => {
     const at = (day, hour) => new Date(2026, 10, day, hour).getTime();
 
