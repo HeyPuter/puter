@@ -341,6 +341,8 @@ class RemovalStopped extends Error {}
 const PURGE_TASK = 'fs.purge';
 /** Finishes a restore whose process stopped, or that could not write its row. */
 export const RESTORE_TASK = 'fs.restore';
+/** Counts earlier versions towards the owner their files were moved to. */
+export const REASSIGN_VERSIONS_TASK = 'fs.reassignVersions';
 /**
  * How long a purge waits for the request that queued it to finish moving
  * entries in. The request brings it forward when done; if it died, the purge
@@ -625,6 +627,19 @@ export class FSService extends PuterService {
             this.services.backgroundTasks.register(RESTORE_TASK, {
                 run: (payload, ctx) =>
                     this.#finishRestore(payload as RestoredObject, ctx),
+            });
+            this.services.backgroundTasks.register(REASSIGN_VERSIONS_TASK, {
+                run: async (payload) => {
+                    const { fsEntry } = this.stores;
+                    const moved = await fsEntry.getEntryByUuidFromPrimary(
+                        (payload as { rootUid: string }).rootUid,
+                    );
+                    if (!moved) return;
+                    await fsEntry.reassignEarlierBytes(
+                        moved.userId,
+                        moved.path,
+                    );
+                },
             });
         }
     }
@@ -7187,11 +7202,7 @@ export class FSService extends PuterService {
                 ),
                 [source.userId, newOwnerId].some(
                     (id) => fileLibraryFor(this.config, id).versions,
-                ) &&
-                    this.stores.fsEntry.reassignEarlierBytes(
-                        newOwnerId,
-                        finalPath,
-                    ),
+                ) && this.#reassignVersions(source.uuid, newOwnerId, finalPath),
             ]);
         }
 
@@ -7221,6 +7232,32 @@ export class FSService extends PuterService {
             await this.services.share.onEntryTrashed(updated);
         }
         return updated;
+    }
+
+    /**
+     * Counts the earlier versions under a moved entry towards its new owner.
+     * The move is done, so on a failure this is left to a task.
+     */
+    async #reassignVersions(
+        rootUid: string,
+        ownerId: number,
+        path: string,
+    ): Promise<void> {
+        try {
+            await this.stores.fsEntry.reassignEarlierBytes(ownerId, path);
+        } catch (err) {
+            console.warn('[fs] versions of a move left to a task', err);
+            try {
+                await this.services.backgroundTasks.invoke(
+                    REASSIGN_VERSIONS_TASK,
+                    // Its own, so a later move is not taken for this one.
+                    `${rootUid}.${uuidv4()}`,
+                    { rootUid },
+                );
+            } catch (error) {
+                console.error('[fs] versions of a move not reassigned', error);
+            }
+        }
     }
 
     /**

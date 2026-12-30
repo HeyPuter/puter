@@ -398,6 +398,25 @@ describe('deleting', () => {
         expect(await stored(entry)).toBeNull();
     });
 
+    it('is not looked for when the account never had any', async () => {
+        await createTestUser(server, {
+            username: 'preview_none',
+            password: 'x',
+        });
+        const leaver = await server.stores.user.getByUsername('preview_none');
+        const photo = await bigPhoto();
+        for (const name of ['a.jpg', 'b.jpg']) {
+            await writeAs(leaver!, `/preview_none/Pictures/${name}`, photo);
+        }
+        const deletes = vi.spyOn(server.stores.s3Object, 'deleteObjects');
+        const lookups = vi.spyOn(server.stores.fileSearch, 'getLibraries');
+        await server.services.fs.removeAllForUser(leaver!.id);
+        const keys = deletes.mock.calls.flatMap(([input]) => input.objectKeys);
+        expect(keys).toHaveLength(2);
+        expect(keys.join()).not.toContain('previews/');
+        expect(lookups.mock.calls.length).toBeLessThanOrEqual(1);
+    });
+
     it('is deleted later when it cannot go with the account', async () => {
         await createTestUser(server, {
             username: 'preview_stuck',

@@ -405,18 +405,21 @@ export class PreviewService
     // -- Deleting ----------------------------------------------------------
 
     /**
-     * `name` is one the file had while it may have been given a preview. With
-     * previews off for its owner by now, that is only looked for if the owner
-     * was ever given a library, not if they only had public links.
+     * Whether files of the owner's may have a preview stored. With previews off
+     * for them by now, that takes having been given a library: having had only
+     * public links isn't known.
      */
+    async #mayHaveStored(ownerId: number): Promise<boolean> {
+        return (
+            (await this.#hasPreviews(ownerId)) ||
+            this.services.fileSearch.wasGivenLibrary(ownerId)
+        );
+    }
+
+    /** `name` is one the file had while it may have been given a preview. */
     async #noteGone(entry: FSEntry, name: string): Promise<void> {
         if (!isFileNamed({ ...entry, name }, PREVIEW_NAME)) return;
-        if (
-            (await this.#hasPreviews(entry.userId)) ||
-            (await this.services.fileSearch.wasGivenLibrary(entry.userId))
-        ) {
-            this.#queueDelete(entry);
-        }
+        if (await this.#mayHaveStored(entry.userId)) this.#queueDelete(entry);
     }
 
     /** Deleting a folder announces its files one by one, so they are batched. */
@@ -496,11 +499,17 @@ export class PreviewService
      * all of them if it throws, so a preview left over is tried again here.
      */
     async #deleteNow(entries: FSEntry[]): Promise<void> {
-        const images = entries.filter((entry) =>
+        const named = entries.filter((entry) =>
             isFileNamed(entry, PREVIEW_NAME),
         );
+        const owners = [...new Set(named.map(({ userId }) => userId))];
+        const mayHave = await Promise.all(
+            owners.map((ownerId) => this.#mayHaveStored(ownerId)),
+        );
+        const images = named.filter(
+            ({ userId }) => mayHave[owners.indexOf(userId)],
+        );
         if (images.length === 0) return;
-        // Whether or not the account has a library: it may be gone by now.
         const kept = await this.#deleteStored(images);
         for (const entry of images) {
             if (kept.has(entry.uuid)) this.#queueDelete(entry, 1);
