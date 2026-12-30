@@ -36,8 +36,7 @@ type Charge = keyof typeof STORAGE_OP_COSTS;
 
 const LIBRARY_CHARGES: Charge[] = [
     'storage:metadata:write',
-    'storage:search',
-    'storage:search:count',
+    'storage:search:ms',
 ];
 
 describe('what metadata and searches cost', () => {
@@ -206,25 +205,42 @@ describe('what metadata and searches cost', () => {
         }
     });
 
-    it('charges a search, and more for one that counts', async () => {
+    it('charges a search, and its counts, for the time the database takes', async () => {
         const user = await makeUser();
         const file = await write(user, 'a.txt');
         await setNote(user, [file], 'findable');
         const where = { path: `${user.home}/Documents`, text: 'findable' };
+        const search = (body: object) => () => post(user, '/fs/search', body);
+        // The first one also has the files indexed.
+        await search(where)();
 
-        expect(
-            await chargedFor(user, () => post(user, '/fs/search', where)),
-        ).toEqual({ 'storage:search': 1 });
-        expect(
-            await chargedFor(user, () =>
-                post(user, '/fs/search', { ...where, includeTotal: true }),
-            ),
-        ).toEqual({ 'storage:search': 1, 'storage:search:count': 1 });
-        expect(
-            await chargedFor(user, () =>
-                post(user, '/fs/search/counts', where),
-            ),
-        ).toEqual({ 'storage:search:count': 1 });
+        const quick = await chargedFor(user, search(where));
+        expect(quick).toEqual({ 'storage:search:ms': expect.any(Number) });
+        expect(quick['storage:search:ms']).toBeGreaterThan(0);
+
+        const { db } = env.server.clients;
+        const readAlone = db.readAlone.bind(db);
+        const slow = vi
+            .spyOn(db, 'readAlone')
+            .mockImplementation(async (...args) => {
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                return readAlone(...args);
+            });
+        try {
+            for (const act of [
+                search({ ...where, includeTotal: true }),
+                () => post(user, '/fs/search/counts', where),
+            ]) {
+                slow.mockClear();
+                const charged = await chargedFor(user, act);
+                expect(slow).toHaveBeenCalled();
+                expect(charged['storage:search:ms']).toBeGreaterThanOrEqual(
+                    290 * slow.mock.calls.length,
+                );
+            }
+        } finally {
+            slow.mockRestore();
+        }
     });
 
     it("charges a file's owner for what is read from the file itself", async () => {

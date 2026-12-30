@@ -87,7 +87,8 @@ The main costs:
 - **Requests**: a small flat cost per request, whatever its size.
 - **AI**: priced per model. `puter.ai.listModels()` lists the models, and `GET /metering/allCosts` returns the per-model rates.
 - **KV and storage operations**: small per-operation costs. Reads served from cache cost a fraction of uncached reads.
-- **File metadata and search**: a small cost for each file whose metadata is set, copied or read from a photo, counted once for every KB of metadata the file has then. A search costs less than that, and counting its results with [`searchCounts()`](/FS/searchCounts/) or `includeTotal` costs five times as much as the search. A file's owner pays for what is read from a photo, and otherwise the user making the call pays.
+- **File metadata**: $0.015 per 1,000 files whose metadata is set, copied or read from a photo, counted once for every started KB of metadata the file has then. A file's owner pays for what is read from a photo, and otherwise the user making the call pays.
+- **Search**: $0.0002 per second the database works on a [`search()`](/FS/search/) or [`searchCounts()`](/FS/searchCounts/) call. That's a few milliseconds for a few hundred files. Counts in a library of over 100,000 files can take a few seconds.
 
 For AI:
 

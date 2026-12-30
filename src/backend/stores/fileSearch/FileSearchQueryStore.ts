@@ -17,7 +17,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { ReadUnansweredError } from '../../clients/database/DatabaseClient.js';
+import {
+    ReadUnansweredError,
+    type ReadAloneOptions,
+} from '../../clients/database/DatabaseClient.js';
+import { recordStorageOps } from '../../core/storageOps.js';
 import {
     ConcurrencyLimiter,
     runWithConcurrencyLimit,
@@ -129,7 +133,8 @@ interface Sql {
     params: unknown[];
 }
 
-type Reader = (sql: Sql) => Promise<Record<string, unknown>[]>;
+type Rows = Record<string, unknown>[];
+type Reader = (sql: Sql) => Promise<Rows>;
 
 /** What a statement starts from: a condition, the scope, or every document. */
 type Driver =
@@ -217,7 +222,7 @@ export class FileSearchQueryStore extends PuterStore {
         },
     ): Promise<{ rows: SearchRow[]; next?: SearchPosition }> {
         const plans = await this.#plan(scopes, conditions, 'page', (sql) =>
-            this.clients.db.readAlone(sql.text, sql.params),
+            this.#readAlone(sql),
         );
         const walking = plans.filter((plan) => plan.driver.from === 'docs');
         const walk = Math.max(
@@ -469,17 +474,34 @@ export class FileSearchQueryStore extends PuterStore {
         return (sql) => {
             const ms = deadline - Date.now();
             return withTimeout(
-                this.#counting.run(
-                    () =>
-                        this.clients.db.readAlone(sql.text, sql.params, {
-                            deadline,
-                        }),
-                    { ms, makeError },
-                ),
+                this.#counting.run(() => this.#readAlone(sql, { deadline }), {
+                    ms,
+                    makeError,
+                }),
                 ms,
                 makeError,
             );
         };
+    }
+
+    #read(sql: Sql): Promise<Rows> {
+        return this.#charged(() => this.clients.db.read(sql.text, sql.params));
+    }
+
+    #readAlone(sql: Sql, options?: ReadAloneOptions): Promise<Rows> {
+        return this.#charged(() =>
+            this.clients.db.readAlone(sql.text, sql.params, options),
+        );
+    }
+
+    /** Also for a read that fails, as one past its deadline took the longest. */
+    async #charged(read: () => Promise<Rows>): Promise<Rows> {
+        const start = performance.now();
+        try {
+            return await read();
+        } finally {
+            recordStorageOps('searchMs', Math.ceil(performance.now() - start));
+        }
     }
 
     // -- Planning ---------------------------------------------------------
@@ -698,11 +720,13 @@ export class FileSearchQueryStore extends PuterStore {
                     walkBy: driver.from === 'docs' ? column : undefined,
                 },
             );
-            const { db } = this.clients;
-            const sql = `${matches.text} ${this.#order(column, sortOrder)} LIMIT ${count}`;
+            const sql = {
+                text: `${matches.text} ${this.#order(column, sortOrder)} LIMIT ${count}`,
+                params: matches.params,
+            };
             const found = await (slow
-                ? this.#walking.run(() => db.readAlone(sql, matches.params))
-                : db.read(sql, matches.params));
+                ? this.#walking.run(() => this.#readAlone(sql))
+                : this.#read(sql));
             return found.map((row) => ({
                 ...this.#position(row, column),
                 ownerId: scope.ownerId,
@@ -772,12 +796,13 @@ export class FileSearchQueryStore extends PuterStore {
             ],
             ' AND ',
         );
-        const [row] = await this.clients.db.read(
-            `SELECT d.${column} AS value, d.fsentry_id AS id FROM fsentry_search_docs d ` +
+        const [row] = await this.#read({
+            text:
+                `SELECT d.${column} AS value, d.fsentry_id AS id FROM fsentry_search_docs d ` +
                 `${this.#useIndex(column)} WHERE ${where.text} ` +
                 `${this.#order(column, sortOrder)} LIMIT 1 OFFSET ${step - 1}`,
-            where.params,
-        );
+            params: where.params,
+        });
         return row ? this.#position(row, column) : undefined;
     }
 

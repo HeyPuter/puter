@@ -200,7 +200,7 @@ describe('createEgressMeteringMiddleware', () => {
     it('bills storage work done after the client hung up, once', () => {
         const { req, res, buffered } = run();
         runWithContext({ req }, () => {
-            recordStorageOps('search');
+            recordStorageOps('searchMs', 7);
             finish(res);
             recordStorageOps('metadataWrite', 3);
         });
@@ -215,7 +215,7 @@ describe('createEgressMeteringMiddleware', () => {
                     ]),
             ),
         ).toEqual([
-            ['storage:search', 1],
+            ['storage:search:ms', 7],
             ['storage:metadata:write', 3],
         ]);
         expect(

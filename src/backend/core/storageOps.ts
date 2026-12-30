@@ -32,9 +32,8 @@ export type StorageOpClass =
     | 'delete'
     /** One per started KB of each file's metadata. */
     | 'metadataWrite'
-    | 'search'
-    /** Counting reads every match, not a page. */
-    | 'searchCount';
+    /** One per ms the database spends on a search or on counting its results. */
+    | 'searchMs';
 
 export type StorageOpCounts = Partial<Record<StorageOpClass, number>>;
 
