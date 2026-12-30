@@ -78,7 +78,7 @@ describe('versions of a file', () => {
         expect(row('3').textContent).toContain('ana');
         expect(row('3').querySelector('.library-version-current')).not.toBeNull();
         expect(button('3', 'restore')).toBeUndefined();
-        expect(row('2').textContent).toContain('library_unknown_person');
+        expect(row('2').querySelector('.library-version-meta').textContent).toBe('10 B');
         expect(row('1').textContent).toContain('library_version_archived');
         expect([...row('1').querySelectorAll('button')].every(node => node.disabled)).toBe(true);
     });
