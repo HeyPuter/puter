@@ -197,6 +197,29 @@ describe.skipIf(!MYSQL_PORT)('indexing from many nodes on MySQL', () => {
         );
     };
 
+    it('reads a page of what is indexed straight off an index', async () => {
+        const { db } = server.clients;
+        const files = await addFiles(3000);
+        const ids = files.map(({ id }) => id);
+        await server.services.fileSearch.reindex(ids);
+        await db.write('ANALYZE TABLE `fsentry_search_docs`');
+        const read = vi.spyOn(db, 'read');
+        const { userId } = folders[0]!;
+        const page = await server.stores.fileSearch.listIndexed(userId, {
+            afterId: ids[99]!,
+            limit: 1000,
+        });
+        expect(page).toEqual(
+            ids
+                .slice(100, 1100)
+                .map((entryId) => ({ entryId, isDisowned: false })),
+        );
+        const [sql, params] = read.mock.calls[0]!;
+        const plan = await db.pread(`EXPLAIN ${sql}`, params);
+        const docs = plan.find((row) => row.table === 'fsentry_search_docs')!;
+        expect(String(docs.Extra)).not.toContain('filesort');
+    }, 60_000);
+
     it('lets runs index neighbouring files at the same time', async () => {
         const { fileSearch } = server.services;
         for (let round = 0; round < 4; round++) {

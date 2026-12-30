@@ -111,10 +111,9 @@ export const buildSearchDoc = (
         embedded,
     }: { values: Record<string, MetadataValue>; embedded: string[] },
 ): SearchDoc => {
-    const kind = fileKind(entry);
     const words = new Set(nameWords(entry.name));
     const terms = new Map<string, SearchTerm>();
-    addTerm('kind', kind, terms);
+    addTerm('kind', fileKind(entry), terms);
     const fromFile = new Set(embedded);
     const set = Object.keys(values).filter((field) => !fromFile.has(field));
     addValues(values, set, words, terms);
@@ -124,7 +123,6 @@ export const buildSearchDoc = (
         userId: entry.userId,
         parentId,
         isDir: entry.isDir,
-        kind,
         size: entry.isDir ? 0 : entry.size,
         nameKey: nameKey(entry.name),
         words: ` ${wordsWithin(words, MAX_WORDS_LENGTH).join(' ')} `,

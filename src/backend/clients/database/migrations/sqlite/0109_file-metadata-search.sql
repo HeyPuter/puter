@@ -20,9 +20,8 @@
 --
 -- `fsentry_metadata`: `custom` is JSON of values people set, null for one they
 -- cleared; `embedded` is JSON read from the file whose ETag is `content_key`.
--- `fsentry_search_libraries`: owners whose files are indexed. `state` is
--- 'building' or 'ready'; `checked_at` is when the index was last compared with
--- `fsentries`.
+-- `fsentry_search_libraries`: owners whose files are indexed. `checked_at` is
+-- when the index was last compared with `fsentries`, null until it is built.
 -- `fsentry_search_docs`: one row per indexed file, holding no path, so moving a
 -- folder rewrites nothing below it. `words` is every folded word of its name
 -- and values, each between spaces. `revision` is the metadata revision it was
@@ -46,7 +45,6 @@ CREATE TABLE IF NOT EXISTS `fsentry_metadata` (
 
 CREATE TABLE IF NOT EXISTS `fsentry_search_libraries` (
     "user_id" INTEGER NOT NULL PRIMARY KEY,
-    "state" TEXT NOT NULL DEFAULT 'building',
     "checked_at" INTEGER DEFAULT NULL,
     "created_at" INTEGER NOT NULL,
     FOREIGN KEY ("user_id") REFERENCES `user` ("id") ON DELETE CASCADE ON UPDATE CASCADE
@@ -57,7 +55,6 @@ CREATE TABLE IF NOT EXISTS `fsentry_search_docs` (
     "user_id" INTEGER NOT NULL,
     "parent_id" INTEGER DEFAULT NULL,
     "is_dir" INTEGER NOT NULL DEFAULT 0,
-    "kind" TEXT NOT NULL,
     "modified" INTEGER NOT NULL,
     "size" INTEGER NOT NULL DEFAULT 0,
     "name_key" TEXT NOT NULL,

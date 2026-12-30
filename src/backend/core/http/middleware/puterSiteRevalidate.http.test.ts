@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { request, type IncomingMessage } from 'node:http';
 import { text } from 'node:stream/consumers';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { setupPuterTestEnv, type PuterTestEnv } from '../../../testUtil.js';
 import type { IConfig } from '../../../types.js';
 
@@ -79,6 +79,22 @@ describe.each([true, false])('hostingRevalidate: %s', (hostingRevalidate) => {
         expect(replaced.statusCode).toBe(200);
         expect(replaced.body).toBe('two');
         expect(replaced.headers['etag']).not.toBe(etag);
+    });
+
+    it('bills the owner, for an unchanged file too', async () => {
+        const { etag } = (await visit()).headers;
+        const metered = vi.spyOn(
+            env.server.services.metering,
+            'bufferIncrementUsages',
+        );
+        try {
+            await visit({ 'if-none-match': etag! });
+            await vi.waitFor(() => expect(metered).toHaveBeenCalled());
+            const [actor] = metered.mock.calls[0]!;
+            expect(actor.user?.id).toBe(userId);
+        } finally {
+            metered.mockRestore();
+        }
     });
 
     it('can be for the sites of some accounts only', async () => {

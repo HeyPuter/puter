@@ -60,25 +60,18 @@ import {
 // before it's sent, so country selection and on-screen formatting are purely a
 // convenience — they can never change which number actually reaches the server.
 
-// Friendly, non-accusatory messages for the abuse `reason` codes the backend
-// forwards on a refused send. The backend never interprets these (the abuse
-// policy lives in a private extension); the wording is presented here. Unknown
-// reasons fall back to the server's own message.
-const SEND_REASON_MESSAGES = {
-    phone_already_used:
-        'This phone number has already been used to verify the maximum number of accounts. Please use a different number, or email support@puter.com for help.',
-    phone_verify_limit:
-        'This phone number cannot be used to verify this account. Please use a different number, or email support@puter.com for help.',
-    phone_send_limit:
-        'This phone number has received too many verification codes recently. Please try again later, or use a different number.',
-    phone_verify_attempts_exhausted:
-        "You've used all of your phone verification attempts. Email support@puter.com for assistance.",
-    device_unverifiable:
-        "We couldn't verify your device. Please email support@puter.com for assistance.",
-    phone_virtual_number:
-        "This number can't be used for verification. Please use a mobile number.",
-    phone_signals_missing:
-        "We couldn't verify this browser. Please verify with a card instead, or allow this page in your tracker blocker and try again.",
+// The i18n keys of the friendly, non-accusatory messages for the abuse `reason`
+// codes the backend forwards on a refused send. The backend never interprets
+// these (the abuse policy lives in a private extension); the wording is
+// presented here. Unknown reasons fall back to the server's own message.
+const SEND_REASON_KEYS = {
+    phone_already_used: 'phone_already_used',
+    phone_verify_limit: 'phone_verify_limit',
+    phone_send_limit: 'phone_send_limit',
+    phone_verify_attempts_exhausted: 'phone_verify_attempts_exhausted',
+    device_unverifiable: 'verification_device_unverifiable',
+    phone_virtual_number: 'phone_virtual_number',
+    phone_signals_missing: 'phone_signals_missing',
 };
 
 // Seconds the "Re-send code" link stays disabled after a send.
@@ -139,10 +132,12 @@ function UIWindowPhoneVerificationRequired(options) {
             verify_btn: i18n('phone_verify_btn'),
             resend_code: i18n('phone_resend_code'),
             change_number: i18n('phone_change_number'),
-            enter_valid: i18n('phone_enter_valid'),
-            invalid_code: i18n('phone_invalid_code'),
-            could_not_send: i18n('phone_could_not_send'),
-            could_not_verify: i18n('phone_could_not_verify'),
+            // Not encoded here: `showError` encodes what it shows.
+            enter_valid: i18n('phone_enter_valid', [], false),
+            invalid_code: i18n('phone_invalid_code', [], false),
+            could_not_send: i18n('phone_could_not_send', [], false),
+            could_not_verify: i18n('phone_could_not_verify', [], false),
+            card_fallback_unavailable: i18n('phone_card_fallback_unavailable', [], false),
             search_countries: i18n('phone_search_countries'),
             no_matches: i18n('phone_no_matches'),
             select_country: i18n('phone_select_country'),
@@ -152,7 +147,6 @@ function UIWindowPhoneVerificationRequired(options) {
             card_alternative_prompt: i18n('phone_card_alternative_prompt'),
             card_fallback_link: i18n('phone_card_fallback_link'),
             card_fallback_note: i18n('phone_card_fallback_note'),
-            card_fallback_unavailable: i18n('phone_card_fallback_unavailable'),
             on_file_subtitle: i18n('phone_on_file_subtitle', { digits: phone_on_file ?? '' }),
             lost_number: i18n('phone_lost_number'),
             suggested: i18n('phone_suggested'),
@@ -434,7 +428,7 @@ function UIWindowPhoneVerificationRequired(options) {
         // Offer a friendly human fallback so verification is never a dead end —
         // worded as help, not as an accusation.
         if (!phone_on_file) {
-            h += `<p style="text-align:center; font-size:12px; line-height:1.4; color:#8a99a8; margin:-12px auto 18px; max-width:320px;">Need help? Email <a href="mailto:support@puter.com" style="color:#3b82f6; text-decoration:none;">support@puter.com</a> and we'll assist creating your account.</p>`;
+            h += `<p style="text-align:center; font-size:12px; line-height:1.4; color:#8a99a8; margin:-12px auto 18px; max-width:320px;">${i18n('verification_need_help', { email: '<a href="mailto:support@puter.com" style="color:#3b82f6; text-decoration:none;">support@puter.com</a>' }, false)}</p>`;
         }
         h += '<div class="error" role="alert" aria-live="assertive"></div>';
         h += `<div class="phone-number-entry"${phone_on_file ? ' hidden' : ''}>`;
@@ -834,11 +828,11 @@ function UIWindowPhoneVerificationRequired(options) {
                 }
                 if (remaining <= 0) {
                     if (resendTimer) { clearInterval(resendTimer); resendTimer = null; }
-                    $link.removeClass('disabled').text(T.resend_code);
+                    $link.removeClass('disabled').html(T.resend_code);
                     return;
                 }
                 $link.addClass('disabled').text(
-                    i18n('phone_resend_in', [fmtMMSS(remaining)]),
+                    i18n('phone_resend_in', [fmtMMSS(remaining)], false),
                 );
                 remaining--;
             };
@@ -947,7 +941,7 @@ function UIWindowPhoneVerificationRequired(options) {
                     // point the user at WhatsApp when it wasn't a plain text.
                     $(el_window)
                         .find('.phone-code-sent-msg')
-                        .text(
+                        .html(
                             res?.channel === 'whatsapp'
                                 ? T.code_sent_whatsapp
                                 : T.code_sent_to,
@@ -970,17 +964,16 @@ function UIWindowPhoneVerificationRequired(options) {
                 error: function (xhr) {
                     if (xhr.responseJSON?.card_fallback_available)
                         revealCardFallback();
-                    const reason = xhr.responseJSON?.reason;
-                    let msg =
-                        SEND_REASON_MESSAGES[reason] ??
-                        xhr.responseJSON?.error ??
-                        T.could_not_send;
+                    const reason_key = SEND_REASON_KEYS[xhr.responseJSON?.reason];
+                    let msg = reason_key
+                        ? i18n(reason_key, [], false)
+                        : (xhr.responseJSON?.error ?? T.could_not_send);
                     // Append the support reference id the backend minted for
                     // this failure (it logged the real reason against it), so
                     // the user can quote it when they email support.
                     const errorId = xhr.responseJSON?.error_id;
                     if (errorId)
-                        msg += ' ' + i18n('phone_error_reference', { id: errorId });
+                        msg += ' ' + i18n('phone_error_reference', { id: errorId }, false);
                     showError(msg);
                 },
                 complete: function () {

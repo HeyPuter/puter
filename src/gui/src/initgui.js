@@ -40,7 +40,7 @@ import UIPermissionDialog from './UI/UIPermissionDialog.js';
 import UIEnablePushDialog from './UI/UIEnablePushDialog.js';
 import UIWindowSaveAccount from './UI/UIWindowSaveAccount.js';
 import UIAuthAccountPicker from './UI/Auth/UIAuthAccountPicker.js';
-import UIAuthSignup from './UI/Auth/UIAuthSignup.js';
+import UIAuthSignup, { showSignupBlocked } from './UI/Auth/UIAuthSignup.js';
 import UIAuthRecoverPassword from './UI/Auth/UIAuthRecoverPassword.js';
 import { PROCESS_RUNNING } from './definitions.js';
 import { isAttestedOrigin } from './helpers/attestedOrigin.js';
@@ -3045,22 +3045,12 @@ window.initgui = async function (options) {
                         // Hide any captcha modal
                         $('.captcha-modal').hide();
 
-                        const overlay = document.createElement('div');
-                        overlay.classList.add('signup-blocked-overlay');
-                        const blockedMsg = err_obj.message || 'Signup blocked';
-                        overlay.innerHTML = `
-                            <div class="signup-blocked-content">
-                                <img src="${window.icons['logo.svg'] || window.icons['logo-white.svg'] || ''}" style="width:64px;margin-bottom:24px;" />
-                                <p>${html_encode(blockedMsg)}</p>
-                                <p>If you already have an account, try <a href="/action/login">logging in</a>. Otherwise, contact <a href="mailto:support@puter.com">support@puter.com</a> for assistance.</p>
-                            </div>
-                        `;
-                        document.body.appendChild(overlay);
+                        showSignupBlocked(err_obj.message);
                     } else {
                         UIAlert({
                             message:
                                 err_obj.message ??
-                                'There was an error creating your account. Please try again.',
+                                i18n('signup_error', [], false),
                         });
                     }
                 },

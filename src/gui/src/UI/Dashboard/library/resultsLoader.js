@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { searchInTurn } from './libraryClient.js';
+
 /** The most one request answers. */
 const MOST_AT_ONCE = 200;
 
@@ -61,11 +63,11 @@ export const createResultsLoader = ({ search, accepts = () => true, onItems, onS
         update({ loading: true, searching: state.paused, paused: false, error: null });
         try {
             for ( ;; ) {
-                const page = await search({
+                const page = await searchInTurn(() => search({
                     ...params,
                     limit: Math.min(MOST_AT_ONCE, Math.max(pageSize, wanted - found.length)),
                     ...(cursor ? { cursor } : {}),
-                });
+                }), isCurrent);
                 if ( ! isCurrent() ) return;
                 // Files can move between pages while more are being loaded.
                 const items = page.items.filter(item => ! seen.has(item.uid) && accepts(item));

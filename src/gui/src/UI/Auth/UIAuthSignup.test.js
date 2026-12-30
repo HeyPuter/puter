@@ -27,7 +27,7 @@ vi.mock('../UIWindowCardVerificationRequired.js', () => ({ default: gates.card }
 vi.mock('../Dashboard/UITwoFactorRequired.js', () => ({ default: vi.fn() }));
 
 const { activeAuthFlow } = await import('./authFlow.js');
-const { default: UIAuthSignup, signupRedirectUrl } = await import('./UIAuthSignup.js');
+const { default: UIAuthSignup, signupRedirectUrl, showSignupBlocked } = await import('./UIAuthSignup.js');
 const { default: UIAuthAccountPicker } = await import('./UIAuthAccountPicker.js');
 const { default: UIAuthRecoverPassword } = await import('./UIAuthRecoverPassword.js');
 const { default: UIAuthLogin } = await import('./UIAuthLogin.js');
@@ -309,6 +309,12 @@ describe('signup form', () => {
         await tick();
         expect($('.signup-blocked-overlay').text()).toContain('<i>No</i>');
         expect($('.signup-blocked-overlay i')).toHaveLength(0);
+        expect($('.signup-blocked-overlay').text()).toContain('signup_blocked_help');
+    });
+
+    it('says so in its own words when the server gives no reason', () => {
+        showSignupBlocked();
+        expect($('.signup-blocked-overlay').text()).toContain('signup_not_allowed');
     });
 
     it('runs the account checks after the card makes way, then settles', async () => {

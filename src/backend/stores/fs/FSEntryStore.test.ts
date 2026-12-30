@@ -2823,6 +2823,9 @@ describe('FSEntryStore listing and pagination', () => {
         await expect(
             store.getSubtreeSize(user.userId, '/'),
         ).resolves.toBeGreaterThanOrEqual(65);
+        await expect(
+            store.getSubtreeTotals(user.userId, parent.path),
+        ).resolves.toEqual({ size: 65, entries: 6 });
     });
 });
 

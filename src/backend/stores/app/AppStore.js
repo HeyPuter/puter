@@ -1309,20 +1309,6 @@ export class AppStore extends PuterStore {
         return rows[0]?.latest == null ? null : Number(rows[0].latest);
     }
 
-    /**
-     * Names of apps approved for listing, oldest first.
-     *
-     * @param {{ limit: number }} options
-     * @returns {Promise<string[]>}
-     */
-    async listApprovedNames({ limit }) {
-        const rows = await this.clients.db.read(
-            `SELECT \`name\` FROM \`apps\` WHERE \`approved_for_listing\` = ${this.clients.db.booleanLiteral(true)} ORDER BY \`id\` ASC LIMIT ?`,
-            [limit],
-        );
-        return rows.map((r) => r.name);
-    }
-
     async setFiletypeAssociations(appId, types) {
         // Replace-all semantics. Capture the previous extension set so we
         // can drop their cached app lists in addition to the new ones.

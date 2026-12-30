@@ -19,6 +19,7 @@
 
 import type { BatchEntry } from '../../clients/database/DatabaseClient.js';
 import { runWithConcurrencyLimit } from '../../util/concurrency.js';
+import { placeholders } from '../../util/sqlPlaceholders.js';
 import { PuterStore } from '../types.js';
 import type {
     CustomMetadata,
@@ -48,9 +49,6 @@ const toRow = (row: Row): FileMetadataRow => ({
     contentKey: row.content_key === null ? null : String(row.content_key),
     revision: Number(row.revision),
 });
-
-const placeholders = (values: readonly unknown[]): string =>
-    values.map(() => '?').join(', ');
 
 /** Persistence for `fsentry_metadata`: the values of a file or folder. */
 export class FileMetadataStore extends PuterStore {

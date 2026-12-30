@@ -206,10 +206,12 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, tab
         const $icon = $overlay.find('.item-props-title-icon');
         if ( ! fsentry.type?.startsWith('image/') || ! $icon.length ) return;
         try {
-            const url = URL.createObjectURL(await loadPreview(item_uid));
+            const blob = await loadPreview(item_uid);
+            if ( closed ) return;
+            const url = URL.createObjectURL(blob);
             const image = new Image();
             image.alt = '';
-            image.onload = () => URL.revokeObjectURL(url);
+            image.onload = image.onerror = () => URL.revokeObjectURL(url);
             image.src = url;
             $icon.empty().append(image);
         } catch {
@@ -217,6 +219,8 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, tab
             $icon.html(`<img src="${html_encode(icon.image)}" alt="">`);
         }
     };
+
+    const show_late_error = message => UIDashboardDialog({ message: html_encode(message), tone: 'error', $container: $root });
 
     const add_library_tabs = (fsentry) => {
         const file_path = fsentry.path ?? item_path;
@@ -235,7 +239,7 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, tab
                 file: { ...file, path: item_path },
                 canWrite: can_write,
                 onChanged: onDetailsChanged,
-                onLateError: message => UIDashboardDialog({ message: html_encode(message), tone: 'error', $container: $root }),
+                onLateError: show_late_error,
             });
             fill(details_tab, panel_of('details'));
         };
@@ -254,6 +258,7 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, tab
                 file,
                 person: username => $(person_html(username))[0],
                 $container: $root,
+                onLateError: show_late_error,
                 onRestored: (entry) => {
                     showChangedFile(entry);
                     if ( ! closed ) show_restored(fsentry, entry);

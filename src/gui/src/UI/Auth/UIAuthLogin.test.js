@@ -196,7 +196,7 @@ describe('login screen', () => {
         window.app_domain = 'my.host';
         expect(loginErrorMessage({ status: 0 }).html).toContain('config.json');
         window.app_domain = 'puter.com';
-        expect(loginErrorMessage({ status: 0 }).text).toBe('Failed to log in: Error 0');
+        expect(loginErrorMessage({ status: 0 }).text).toBe('login_failed_status');
         expect(loginErrorMessage({ status: 404, responseText: '<html>' }).text).toContain('404');
     });
 });

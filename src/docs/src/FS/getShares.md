@@ -52,7 +52,7 @@ The list includes shares granted by **anyone** holding `manage` on the item, not
 
 That is the view from your own session. An **app** asking on your behalf is shown only the shares that app issued — another app's rows, a delegate's, and the addresses you invited are not its business, whatever reach you gave it on the item.
 
-If the item is open to **anyone with the link** (see [`share()`](/FS/share/)), that share is listed too, with `anyone: true` and a `null` `holder` — inherited from a folder above when the folder is what was opened. It is left out while the owner's plan does not cover link sharing, because nobody can use it then.
+If the item is open to **anyone with the link** (see [`share()`](/FS/share/)), that share is listed too, with `anyone: true` and a `null` `holder` — inherited from a folder above when the folder is what was opened. A [link without an account](/FS/share/#links-that-work-without-an-account) also has `requireAccount: false`, `expiresAt` and, for the item's owner, `url`. It is left out while the owner's plan does not cover link sharing, because nobody can use it then.
 
 A directory's own [link that takes files](/FS/share/#links-that-take-files) is listed with `mode: 'upload'`, its limits, and what it has `received`. While people the owner didn't name can see the directory, it carries `pausedBecause` and takes nothing.
 

@@ -31,23 +31,22 @@ CREATE TABLE IF NOT EXISTS fsentry_metadata (
 
 CREATE TABLE IF NOT EXISTS fsentry_search_libraries (
     user_id INTEGER PRIMARY KEY REFERENCES "user" (id) ON DELETE CASCADE ON UPDATE CASCADE,
-    state VARCHAR(16) NOT NULL DEFAULT 'building',
     checked_at BIGINT DEFAULT NULL,
     created_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS fsentry_search_docs (
-    fsentry_id INTEGER PRIMARY KEY REFERENCES fsentries (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    fsentry_id INTEGER NOT NULL UNIQUE REFERENCES fsentries (id) ON DELETE CASCADE ON UPDATE CASCADE,
     user_id INTEGER NOT NULL,
     parent_id INTEGER DEFAULT NULL,
     is_dir BOOLEAN NOT NULL DEFAULT FALSE,
-    kind VARCHAR(32) COLLATE "C" NOT NULL,
     modified BIGINT NOT NULL,
     size BIGINT NOT NULL DEFAULT 0,
     name_key VARCHAR(191) COLLATE "C" NOT NULL,
     words TEXT COLLATE "C" NOT NULL,
     revision BIGINT NOT NULL DEFAULT 0,
-    digest VARCHAR(40) NOT NULL
+    digest VARCHAR(40) NOT NULL,
+    PRIMARY KEY (user_id, fsentry_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_fsentry_search_docs_modified

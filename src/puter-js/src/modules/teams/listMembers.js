@@ -22,7 +22,7 @@ import { mapListResult, toMember } from './lib/shapes.js';
  * owner and admins only, and an app Puter allows to manage teams acting for
  * one of them once the owner turns `appsManageEnabled` on. Other members and
  * apps list colleagues with `listDirectory()`. `search` keeps the usernames
- * that contain it.
+ * that contain it, and in the person's own session names and emails too.
  *
  * @this {import('./index.js').TeamsModule}
  * @param {string} uid

@@ -243,7 +243,7 @@ describe('inlineHttpImageUrls', () => {
             text?: string;
         };
         expect(part.type).toBe('text');
-        expect(part.text).toContain('failed to fetch image');
+        expect(part.text).toContain('Failed to fetch input image');
         expect(part.text).not.toContain('boom');
     });
 

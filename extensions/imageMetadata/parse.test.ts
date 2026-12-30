@@ -3,15 +3,20 @@ import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { readImageBlocks } from './containers.ts';
 import { FileRanges } from './fileRanges.ts';
-import { parseImageMetadata, toEmbeddedMetadata } from './parse.ts';
+import { toEmbeddedMetadata } from './parse.ts';
 
 const fixture = (name: string): Buffer =>
     readFileSync(new URL(`./testFixtures/${name}`, import.meta.url));
 
 const ACME = 'https://acme.example/ns/photo/1.0/';
 
+const parse = (bytes: Buffer) => {
+    const blocks = readImageBlocks(FileRanges.whole(bytes));
+    return blocks && toEmbeddedMetadata(blocks);
+};
+
 const read = (bytes: Buffer) => {
-    const parsed = parseImageMetadata(bytes);
+    const parsed = parse(bytes);
     if (!parsed) throw new Error('not recognised as an image');
     return parsed;
 };
@@ -199,7 +204,7 @@ describe('reading what other software embedded', () => {
             Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
             Buffer.from('plain text that is long enough'),
         ]) {
-            expect(parseImageMetadata(bytes)).toBeNull();
+            expect(parse(bytes)).toBeNull();
         }
     });
 });
@@ -534,14 +539,14 @@ describe('hostile files', () => {
         ]) {
             const whole = fixture(name);
             for (let end = 0; end < whole.length; end += 3) {
-                parseImageMetadata(whole.subarray(0, end));
+                parse(whole.subarray(0, end));
             }
             for (let round = 0; round < 1500; round++) {
                 const damaged = Buffer.from(whole);
                 for (let i = 0; i < 1 + random(6); i++) {
                     damaged[random(damaged.length)] = random(256);
                 }
-                parseImageMetadata(damaged);
+                parse(damaged);
             }
         }
     });
@@ -579,6 +584,29 @@ describe('reading part of a file', () => {
         const { embedded, loads } = readSparsely(large, 64 * 1024);
         expect(embedded).toEqual(read(webp).embedded);
         expect(loads).toBe(2);
+    });
+
+    it('looks past the image data of a PNG only near its start', () => {
+        const png = fixture('xmp-elements.png');
+        const textAt = png.indexOf('zTXt', 0, 'latin1') - 4;
+        const textEnd = textAt + 12 + png.readUInt32BE(textAt);
+        const withPixels = (before: number, after = 0) =>
+            readSparsely(
+                Buffer.concat([
+                    png.subarray(0, textAt),
+                    pngChunk('IDAT', Buffer.alloc(before)),
+                    png.subarray(textAt, textEnd),
+                    pngChunk('IDAT', Buffer.alloc(after)),
+                    pngChunk('IEND', Buffer.alloc(0)),
+                ]),
+                64 * 1024,
+            );
+        const { embedded } = read(png);
+        expect(withPixels(600 * 1024).embedded).toEqual(embedded);
+        expect(withPixels(600 * 1024, 2000 * 1024).embedded).toEqual(embedded);
+        const late = withPixels(1100 * 1024);
+        expect(late.embedded).toEqual({ fields: SIZE });
+        expect(late.loads).toBe(1);
     });
 
     it.each([

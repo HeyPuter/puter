@@ -26,6 +26,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { translateProviderError } from '../../controllers/drivers/DriverController.js';
 import { HttpError } from '../../core/http/HttpError.js';
 import {
+    inputFetchError,
     CONTENT_FILTER_PATTERN,
     CREDIT_EXHAUSTION_PATTERN,
     fetchBoundedJson,
@@ -674,5 +675,46 @@ describe('upstreamBodyStream', () => {
         ))
             chunks.push(chunk);
         expect(chunks).toEqual([]);
+    });
+});
+
+describe('inputFetchError', () => {
+    const refused = new TypeError('fetch failed', {
+        cause: Object.assign(new Error(), { code: 'ECONNREFUSED' }),
+    });
+
+    it('is a 400 that keeps its cause off the message', () => {
+        expect(inputFetchError(refused, 'URL', 50)).toMatchObject({
+            statusCode: 400,
+            legacyCode: 'bad_request',
+            message: 'Failed to fetch URL',
+            cause: refused,
+        });
+    });
+
+    it('passes on an error that already has a status', () => {
+        const unavailable = new HttpError(502, 'unavailable');
+        expect(inputFetchError(unavailable, 'URL', 50)).toBe(unavailable);
+    });
+
+    it('passes on a fault of this machine', () => {
+        const exhausted = new TypeError('fetch failed', {
+            cause: Object.assign(new Error(), { code: 'EMFILE' }),
+        });
+        expect(inputFetchError(exhausted, 'URL', 50)).toBe(exhausted);
+        const nested = new TypeError('fetch failed', {
+            cause: new Error('connect', {
+                cause: new AggregateError([
+                    Object.assign(new Error(), { code: 'ENOBUFS' }),
+                ]),
+            }),
+        });
+        expect(inputFetchError(nested, 'URL', 50)).toBe(nested);
+    });
+
+    it("keeps the caller's own reason for giving up", () => {
+        const reason = new HttpError(499, 'Request aborted');
+        const signal = AbortSignal.abort(reason);
+        expect(inputFetchError(refused, 'URL', 50, signal)).toBe(reason);
     });
 });

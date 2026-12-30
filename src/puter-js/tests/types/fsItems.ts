@@ -13,6 +13,16 @@ export const plainItems = async (puter: Puter): Promise<void> => {
     restored.write('text');
 };
 
+export const versions = async (puter: Puter): Promise<void> => {
+    const { cursor } = await puter.fs.listVersions({ path: 'draft.txt', cursor: null });
+    await puter.fs.listVersions('draft.txt', { cursor });
+    await puter.fs.listVersions(
+        'draft.txt',
+        (page) => void page.items[0]?.isCurrent,
+        () => {},
+    );
+};
+
 export const readItems = async (puter: Puter): Promise<void> => {
     const item: FSItem = await puter.fs.stat('photos');
     const items: FSItem[] = await puter.fs.readdir('photos');
