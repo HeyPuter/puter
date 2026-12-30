@@ -2067,10 +2067,17 @@ describe('FileVersionService', () => {
         });
 
         it('moves to another account later when it cannot at once', async () => {
-            await write(owner, path, of(300));
-            const source = await write(owner, path, of(50));
-            const other = await makeUser();
+            const { fs } = server.services;
             const { fsEntry } = server.stores;
+            const other = await makeUser();
+            const documents = (await fsEntry.getEntryByPath(
+                `${other.home}/Documents`,
+            ))!;
+            const source = await as(owner, () =>
+                fs.mkdir(owner.id, { path: `${owner.home}/Documents/late` }),
+            );
+            await write(owner, `${source.path}/a.txt`, of(300));
+            const file = await write(owner, `${source.path}/a.txt`, of(50));
             vi.spyOn(fsEntry, 'reassignEarlierBytes').mockRejectedValueOnce(
                 new Error('lock wait timeout'),
             );
@@ -2079,18 +2086,21 @@ describe('FileVersionService', () => {
             const onMove = (_key: string, { toPath }: { toPath: string }) =>
                 void announced.push(toPath);
             server.clients.event.on('fs.move.node', onMove as never);
-            const destinationParent = (await fsEntry.getEntryByPath(
-                `${other.home}/Documents`,
-            ))!;
             const moved = await as(owner, () =>
-                server.services.fs.move(owner.id, {
-                    source,
-                    destinationParent,
-                }),
+                fs.move(owner.id, { source, destinationParent: documents }),
             );
             server.clients.event.off('fs.move.node', onMove as never);
             expect(announced).toEqual([moved.path]);
 
+            // Out of the folder before its versions followed.
+            await as(other, async () =>
+                fs.move(other.id, {
+                    source: (await fsEntry.getEntryByUuidFromPrimary(
+                        file.uuid,
+                    ))!,
+                    destinationParent: documents,
+                }),
+            );
             await server.services.backgroundTasks.sweep(REASSIGN_VERSIONS_TASK);
             await vi.waitFor(async () =>
                 expect(await usageOf(other)).toEqual({

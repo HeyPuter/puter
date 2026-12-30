@@ -630,17 +630,11 @@ export class FSService extends PuterService {
                     this.#finishRestore(payload as RestoredObject, ctx),
             });
             this.services.backgroundTasks.register(REASSIGN_VERSIONS_TASK, {
-                run: async (payload) => {
-                    const { fsEntry } = this.stores;
-                    const moved = await fsEntry.getEntryByUuidFromPrimary(
-                        (payload as { rootUid: string }).rootUid,
-                    );
-                    if (!moved) return;
-                    await fsEntry.reassignEarlierBytes(
-                        moved.userId,
-                        moved.path,
-                    );
-                },
+                run: (payload, { signal }) =>
+                    this.stores.fileVersion.releaseMoved(
+                        (payload as { ownerId: number }).ownerId,
+                        signal,
+                    ),
             });
         }
     }
@@ -7205,7 +7199,11 @@ export class FSService extends PuterService {
                 ),
                 // Whoever has versions by now, earlier owners may have had them.
                 fileLibrarySwitches(this.config).versions &&
-                    this.#reassignVersions(source.uuid, newOwnerId, finalPath),
+                    this.#reassignVersions(
+                        source.userId,
+                        newOwnerId,
+                        finalPath,
+                    ),
             ]);
         }
 
@@ -7242,20 +7240,20 @@ export class FSService extends PuterService {
      * The move is done, so on a failure this is left to a task.
      */
     async #reassignVersions(
-        rootUid: string,
-        ownerId: number,
+        formerOwnerId: number,
+        newOwnerId: number,
         path: string,
     ): Promise<void> {
         try {
-            await this.stores.fsEntry.reassignEarlierBytes(ownerId, path);
+            await this.stores.fsEntry.reassignEarlierBytes(newOwnerId, path);
         } catch (err) {
             console.warn('[fs] versions of a move left to a task', err);
             try {
                 await this.services.backgroundTasks.invoke(
                     REASSIGN_VERSIONS_TASK,
                     // Its own, so a later move is not taken for this one.
-                    `${rootUid}.${uuidv4()}`,
-                    { rootUid },
+                    `${formerOwnerId}.${uuidv4()}`,
+                    { ownerId: formerOwnerId },
                 );
             } catch (error) {
                 console.error('[fs] versions of a move not reassigned', error);

@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 import { chunk } from '../../util/concurrency.js';
+import { placeholders } from '../../util/sqlPlaceholders.js';
 import { PuterStore } from '../types.js';
 import { NOT_PURGED_PARAM, NOT_PURGED_SQL } from './FSEntryStore.js';
 
@@ -115,7 +116,7 @@ export class FileVersionStore extends PuterStore {
             const query =
                 'SELECT `held`.`owner_id`, SUM(`held`.`bytes`) AS `bytes` FROM (' +
                 'SELECT `owner_id`, `fsentry_id`, SUM(`size`) AS `bytes` FROM `file_versions` ' +
-                `WHERE \`owner_id\` IN (${batch.map(() => '?').join(', ')}) AND \`is_earlier\` = ${db.booleanLiteral(true)} ` +
+                `WHERE \`owner_id\` IN (${placeholders(batch)}) AND \`is_earlier\` = ${db.booleanLiteral(true)} ` +
                 'GROUP BY `owner_id`, `fsentry_id`) AS `held` ' +
                 'JOIN `fsentries` ON `fsentries`.`id` = `held`.`fsentry_id` ' +
                 'AND `fsentries`.`user_id` = `held`.`owner_id` ' +
@@ -131,6 +132,30 @@ export class FileVersionStore extends PuterStore {
         return bytes;
     }
 
+    /**
+     * Count the versions of files that are no longer `ownerId`'s towards
+     * whoever has them now, wherever they went since.
+     */
+    async releaseMoved(ownerId: number, signal: AbortSignal): Promise<void> {
+        const { db } = this.clients;
+        for (;;) {
+            signal.throwIfAborted();
+            const rows = await db.pread(
+                'SELECT DISTINCT v.`fsentry_id` FROM `file_versions` v ' +
+                    'JOIN `fsentries` e ON e.`id` = v.`fsentry_id` ' +
+                    'WHERE v.`owner_id` = ? AND e.`user_id` <> v.`owner_id` LIMIT ?',
+                [ownerId, CHUNK_ROWS],
+            );
+            if (rows.length === 0) return;
+            await db.write(
+                'UPDATE `file_versions` SET `owner_id` = (SELECT e.`user_id` ' +
+                    'FROM `fsentries` e WHERE e.`id` = `file_versions`.`fsentry_id`) ' +
+                    `WHERE \`fsentry_id\` IN (${placeholders(rows)})`,
+                rows.map((row) => row.fsentry_id),
+            );
+        }
+    }
+
     /** Author ids by version id; a version without a known author is absent. */
     async getAuthors(
         entryId: number,
@@ -142,7 +167,7 @@ export class FileVersionStore extends PuterStore {
         const query =
             'SELECT `version_id`, `user_id` FROM `file_versions` ' +
             'WHERE `fsentry_id` = ? AND `user_id` IS NOT NULL ' +
-            `AND \`version_id\` IN (${versionIds.map(() => '?').join(', ')})`;
+            `AND \`version_id\` IN (${placeholders(versionIds)})`;
         const params = [entryId, ...versionIds];
         const rows = primary
             ? await db.pread(query, params)

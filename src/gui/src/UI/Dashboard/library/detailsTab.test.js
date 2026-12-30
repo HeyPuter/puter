@@ -441,6 +441,67 @@ describe('details of a file or folder', () => {
             expect(control('title').value).toBe('B');
         });
 
+        describe('while the first change hangs', () => {
+            let answer;
+            /** Enters what `change` does, and goes on once later changes stop waiting for the first. */
+            const enter = async (change) => {
+                vi.useFakeTimers();
+                try {
+                    change();
+                    await vi.advanceTimersByTimeAsync(10_000);
+                } finally {
+                    vi.useRealTimers();
+                }
+            };
+            const sent = name => setMetadata.mock.calls.map(([{ changes }]) => changes[name]);
+            beforeEach(async () => {
+                const store = setMetadata.getMockImplementation();
+                setMetadata.mockImplementationOnce(change => new Promise((resolve, reject) => {
+                    answer = { made: () => resolve(store(change)), refused: () => reject({ code: 'forbidden' }) };
+                }));
+                await open();
+            });
+
+            it('keeps what was entered since the dialog was opened again', async () => {
+                await enter(() => {
+                    commit('title', 'A');
+                    commit('title', 'B');
+                });
+                tab.destroy();
+                await open();
+                commit('title', 'C');
+                await settle();
+                answer.made();
+                await settle();
+                expect(sent('title')).toEqual(['A', 'B', 'C', 'C']);
+                expect(details.values.title).toBe('C');
+            });
+
+            it('keeps every edit to the tags', async () => {
+                await enter(() => {
+                    addTag('sea');
+                    [...row('tags').querySelectorAll('.library-tag-remove')].at(-1).click();
+                    addTag('pier');
+                });
+                answer.made();
+                await settle();
+                expect(sent('tags').at(-1)).toEqual({ add: ['pier'], remove: ['sea'] });
+                expect(details.values.tags).toEqual(['boats', 'pier']);
+            });
+
+            it('reports no failure of a value that was replaced since', async () => {
+                await enter(() => {
+                    commit('title', 'A');
+                    commit('title', 'B');
+                });
+                tab.destroy();
+                answer.refused();
+                await settle();
+                expect(onLateError).not.toHaveBeenCalled();
+                expect(details.values.title).toBe('B');
+            });
+        });
+
         it('puts the old value back when that is entered again', async () => {
             await open();
             loseBothAnswers();
