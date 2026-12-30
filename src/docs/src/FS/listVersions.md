@@ -14,7 +14,7 @@ A file keeps its versions when you move, rename, or share it, up to the number t
 
 How many earlier versions a file keeps is a [setting of its owner's account](/rate-limits-and-quotas/#earlier-versions). Older ones are deleted for good, and so are all of them when the owner turns version history off. Where it's off, this method rejects with `versions_unavailable`.
 
-Earlier versions count towards the storage of the file's owner, so overwriting a file takes room for the new content next to the versions that are kept. They stop counting when the file is deleted for good, not while it is in Trash. Content that was replaced before the server kept versions for the owner may be listed but doesn't count. [`space()`](/FS/space/) says how much they take up.
+Earlier versions count towards the storage of the file's owner, so overwriting a file takes room for the new content next to the versions that are kept. They stop counting when the file is deleted for good, not while it is in Trash. Content that was replaced before the server kept versions for the owner isn't listed and doesn't count. [`space()`](/FS/space/) says how much they take up.
 
 ## Syntax
 

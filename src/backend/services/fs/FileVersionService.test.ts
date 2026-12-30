@@ -655,7 +655,7 @@ describe('FileVersionService', () => {
         });
 
         /** Stores `count` versions a second apart, and returns their ids. */
-        const agedVersions = (count: number) => {
+        const agedVersions = async (count: number) => {
             const [version] = stored();
             const versions = Array.from({ length: count }, (_, i) => ({
                 ...version!,
@@ -663,11 +663,21 @@ describe('FileVersionService', () => {
                 modified: new Date(1_800_000_000_000 + i * 1000),
             }));
             bucket.objects.set(entry.uuid, versions);
+            await server.stores.fileVersion.record(
+                versions.map(({ id }, i) => ({
+                    entryId: entry.id,
+                    entryUuid: entry.uuid,
+                    versionId: id,
+                    size: 2,
+                    userId: null,
+                    isEarlier: i < count - 1,
+                })),
+            );
             return versions.map(({ id }) => id).reverse();
         };
 
         it('ends where the version it would resume from has expired', async () => {
-            agedVersions(4);
+            await agedVersions(4);
             const first = await server.services.fileVersion.list(entry, {
                 limit: 2,
             });
@@ -684,7 +694,7 @@ describe('FileVersionService', () => {
             'goes on from where a deleted version was, %i to a page of the store',
             async (maxKeys) => {
                 bucket.maxKeys = maxKeys;
-                const ids = agedVersions(30);
+                const ids = await agedVersions(30);
                 const page = (cursor?: string) =>
                     server.services.fileVersion.list(entry, {
                         limit: 4,
@@ -738,6 +748,60 @@ describe('FileVersionService', () => {
                         )
                     ).statusCode,
                 ).toBe(400);
+            }
+        });
+
+        it('shows only what was the file at some point', async () => {
+            const { fs, fileVersion } = server.services;
+            const session = await as(owner, () =>
+                fs.startUrlWrite(owner.id, {
+                    fileMetadata: {
+                        path: `${owner.home}/Documents/signed.txt`,
+                        size: 3,
+                        contentType: 'text/plain',
+                    },
+                    uploadMode: 'single',
+                }),
+            );
+            await bucket.putPresigned(session.url!, 'one');
+            const { fsEntry: file } = await as(owner, () =>
+                fs.completeUrlWrite(owner.id, { uploadId: session.sessionId }),
+            );
+            for (const content of ['two', 'six', 'ten']) {
+                await bucket.putPresigned(session.url!, content);
+            }
+            const [current, ...others] = bucket.versionsOf(file.uuid);
+            expect(others).toHaveLength(3);
+
+            const { items } = await fileVersion.list(file);
+            expect(items.map(({ id }) => id)).toEqual([current!.id]);
+            expect(await readVersion(file, current!.id)).toBe('ten');
+            for (const { id } of others) {
+                for (const use of [
+                    () => fileVersion.read(file, id),
+                    () => fileVersion.restore(owner.id, file, id),
+                ]) {
+                    expect(await caught(use)).toMatchObject({
+                        statusCode: 404,
+                        legacyCode: 'version_not_found',
+                    });
+                }
+            }
+
+            await write(owner, file.path, 'new');
+            expect((await history(file)).map(({ content }) => content)).toEqual(
+                ['new', 'ten'],
+            );
+        });
+
+        it('finds a version a replica has not caught up on', async () => {
+            const [, replaced] = bucket.versionsOf(entry.uuid);
+            const lag = await lagReadReplica(server, /file_versions/);
+            try {
+                expect(await readVersion(entry, replaced!.id)).toBe('v2');
+                expect(await listAll(10)).toHaveLength(4);
+            } finally {
+                lag.catchUp();
             }
         });
 

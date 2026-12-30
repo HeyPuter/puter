@@ -55,6 +55,8 @@ const MAX_VERSION_ID_LENGTH = 1024;
 const LOOKUP_CONCURRENCY = 8;
 /** A write's own version is among the newest, so one page nearly always does. */
 const LOOKUP_PAGE_SIZE = 100;
+/** Past the most that any plan keeps. */
+const LOOKUP_PAGES = 11;
 /**
  * How long a write waits for its versions to be recorded, which the next
  * storage check counts on. Enough for the largest batch at 100 ms a lookup, so
@@ -285,14 +287,19 @@ export class FileVersionService extends PuterService {
         const versions: ObjectVersion[] = [];
         let own = -1;
         let after: string | undefined;
-        do {
-            const page = await this.#listStored(entry, LOOKUP_PAGE_SIZE, after);
-            versions.push(...page.versions);
+        for (let page = 0; page < LOOKUP_PAGES; page++) {
+            const listed = await this.#listStored(
+                entry,
+                LOOKUP_PAGE_SIZE,
+                after,
+            );
+            versions.push(...listed.versions);
             own = versions.findIndex(
                 (version) => version.versionId === versionId,
             );
-            after = page.next;
-        } while (after !== undefined && (own === -1 || !versions[own + 1]));
+            after = listed.next;
+            if (after === undefined || (own !== -1 && versions[own + 1])) break;
+        }
         if (own === -1) throw new Error(`version ${versionId} is not listed`);
         return {
             replaced: versions.slice(own || 1, own + 2).map(
@@ -609,7 +616,10 @@ export class FileVersionService extends PuterService {
         return freed;
     }
 
-    /** One page of the file's versions, newest first. */
+    /**
+     * One page of the file's versions, newest first. An earlier one is among
+     * them once it is recorded, which is also what counts it as storage.
+     */
     async list(
         entry: FSEntry,
         options: { limit?: unknown; cursor?: unknown } = {},
@@ -630,7 +640,8 @@ export class FileVersionService extends PuterService {
             Math.min(limit, left),
             position,
         );
-        const usernames = await this.#authorsOf(entry, versions);
+        const recorded = await this.#recordedOf(entry, versions);
+        const usernames = await this.#usernamesOf(recorded);
         const cursor = sealCursor(
             next && versions.length < left
                 ? {
@@ -642,17 +653,22 @@ export class FileVersionService extends PuterService {
             this.config.jwt_secret_v2,
         );
         return {
-            items: versions.map((version) => {
-                const username = usernames.get(version.versionId);
-                return {
-                    id: version.versionId,
-                    modified: Math.floor(modifiedMs(version) / 1000),
-                    size: version.size,
-                    isCurrent: version.isCurrent,
-                    user: username ? { username } : null,
-                    archived: version.archived,
-                };
-            }),
+            items: versions
+                .filter(
+                    ({ versionId, isCurrent }) =>
+                        isCurrent || recorded.has(versionId),
+                )
+                .map((version) => {
+                    const username = usernames.get(version.versionId);
+                    return {
+                        id: version.versionId,
+                        modified: Math.floor(modifiedMs(version) / 1000),
+                        size: version.size,
+                        isCurrent: version.isCurrent,
+                        user: username ? { username } : null,
+                        archived: version.archived,
+                    };
+                }),
             ...(cursor ? { cursor } : {}),
         };
     }
@@ -663,8 +679,11 @@ export class FileVersionService extends PuterService {
         versionId: string,
         options: { range?: string } = {},
     ): Promise<GetObjectResult> {
-        const { bucket, objectKey, region } = await this.#locate(entry);
-        const content = await this.#onVersion(versionId, () =>
+        const { bucket, objectKey, region } = await this.#locateVersion(
+            entry,
+            versionId,
+        );
+        const content = await this.#onVersion(() =>
             this.stores.s3Object.getObjectStream(
                 { bucket, objectKey, versionId, range: options.range },
                 region,
@@ -685,10 +704,12 @@ export class FileVersionService extends PuterService {
         versionId: string,
         storageAllowanceMax?: number,
     ): Promise<FSEntry> {
-        const { bucket, objectKey, region } = await this.#locate(entry, {
-            toWrite: true,
-        });
-        return this.#onVersion(versionId, async () => {
+        const { bucket, objectKey, region } = await this.#locateVersion(
+            entry,
+            versionId,
+            { toWrite: true },
+        );
+        return this.#onVersion(async () => {
             const { size, contentType, archived } =
                 await this.stores.s3Object.headObject(
                     bucket,
@@ -726,6 +747,34 @@ export class FileVersionService extends PuterService {
         return { ...at, objectKey: entry.uuid };
     }
 
+    /** As above, for one version: refuses one that `list` would not show. */
+    async #locateVersion(
+        entry: FSEntry,
+        versionId: string,
+        options: { toWrite?: boolean } = {},
+    ): Promise<{ bucket: string; objectKey: string; region: string }> {
+        const at = await this.#locate(entry, options);
+        if (!(await this.#isListed(entry, versionId))) throw versionNotFound();
+        return at;
+    }
+
+    async #isListed(entry: FSEntry, versionId: string): Promise<boolean> {
+        if (!versionId || versionId.length > MAX_VERSION_ID_LENGTH) {
+            return false;
+        }
+        const store = this.stores.fileVersion;
+        for (const primary of [false, true]) {
+            const recorded = await store.getRecorded(entry.id, [versionId], {
+                primary,
+            });
+            if (recorded.has(versionId)) return true;
+        }
+        const { versions } = await this.#listStored(entry, 1, undefined);
+        return versions.some(
+            (version) => version.versionId === versionId && version.isCurrent,
+        );
+    }
+
     /**
      * Refused where the file's owner keeps no versions, its bucket has none or,
      * `toWrite`, where it isn't known to keep what a write replaces.
@@ -751,10 +800,7 @@ export class FileVersionService extends PuterService {
         return { bucket, region, keep };
     }
 
-    async #onVersion<T>(versionId: string, use: () => Promise<T>): Promise<T> {
-        if (!versionId || versionId.length > MAX_VERSION_ID_LENGTH) {
-            throw versionNotFound();
-        }
+    async #onVersion<T>(use: () => Promise<T>): Promise<T> {
         try {
             return await use();
         } catch (err) {
@@ -838,35 +884,44 @@ export class FileVersionService extends PuterService {
         return { page: page as string | undefined, after, modified, listed };
     }
 
-    /** Usernames by version id. */
-    async #authorsOf(
+    /**
+     * Which of `versions` are recorded, with their authors. The current one may
+     * not be: it is at the latest when it is replaced.
+     */
+    async #recordedOf(
         entry: FSEntry,
         versions: ObjectVersion[],
-    ): Promise<Map<string, string>> {
+    ): Promise<Map<string, number | null>> {
         const store = this.stores.fileVersion;
-        const authors = await store.getAuthors(
+        const recorded = await store.getRecorded(
             entry.id,
             versions.map(({ versionId }) => versionId),
         );
-        const recent = versions.filter(
+        const lagging = versions.filter(
             (version) =>
-                !authors.has(version.versionId) &&
-                Date.now() - modifiedMs(version) < REPLICA_LAG_MS,
+                !recorded.has(version.versionId) &&
+                (!version.isCurrent ||
+                    Date.now() - modifiedMs(version) < REPLICA_LAG_MS),
         );
-        const lagging = await store.getAuthors(
+        const late = await store.getRecorded(
             entry.id,
-            recent.map(({ versionId }) => versionId),
+            lagging.map(({ versionId }) => versionId),
             { primary: true },
         );
-        for (const [versionId, userId] of lagging) {
-            authors.set(versionId, userId);
-        }
+        return new Map([...recorded, ...late]);
+    }
+
+    /** Usernames by version id. */
+    async #usernamesOf(
+        authors: Map<string, number | null>,
+    ): Promise<Map<string, string>> {
         const users = await this.stores.user.getByIds([
-            ...new Set(authors.values()),
+            ...new Set([...authors.values()].filter((id) => id !== null)),
         ]);
         return new Map(
             [...authors].flatMap(([versionId, userId]) => {
-                const username = users.get(userId)?.username;
+                const username =
+                    userId === null ? undefined : users.get(userId)?.username;
                 return username ? [[versionId, username] as const] : [];
             }),
         );
