@@ -1,0 +1,179 @@
+/*
+ * Copyright (C) 2024-present Puter Technologies Inc.
+ *
+ * This file is part of Puter.
+ *
+ * Puter is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+import { chunk } from '../../util/concurrency.js';
+import { placeholders } from '../../util/sqlPlaceholders.js';
+import { PuterStore } from '../types.js';
+import { NOT_PURGED_PARAM, NOT_PURGED_SQL } from './FSEntryStore.js';
+
+/** Accounts, or rows, one call to the database covers. */
+const CHUNK_ROWS = 500;
+
+export interface StoredVersion {
+    entryId: number;
+    entryUuid: string;
+    versionId: string;
+    size: number;
+    /** Who wrote it, null when that isn't known. */
+    userId: number | null;
+    /** Another version has replaced it. */
+    isEarlier: boolean;
+}
+
+/**
+ * Persistence for `file_versions`: who wrote each stored version of a file, and
+ * what the replaced ones take up.
+ */
+export class FileVersionStore extends PuterStore {
+    /**
+     * Adds what is known to what is recorded, so neither the order nor a second
+     * time matters. The owner is the file's, held until this is done so that a
+     * move goes before or after; a file that is gone records nothing.
+     */
+    async record(versions: StoredVersion[]): Promise<void> {
+        const { db } = this.clients;
+        const given = (column: string) =>
+            db.case({
+                mysql: `VALUES(\`${column}\`)`,
+                otherwise: `excluded.\`${column}\``,
+            });
+        const statement =
+            'INSERT INTO `file_versions` (`fsentry_id`, `version_id`, `user_id`, ' +
+            '`owner_id`, `size`, `is_earlier`, `created_at`) ' +
+            'SELECT `id`, ?, ?, `user_id`, ?, ?, ? FROM `fsentries` ' +
+            'WHERE `id` = ? AND `uuid` = ? ' +
+            // SQLite has one writer at a time.
+            db.case({
+                mysql: 'LOCK IN SHARE MODE ',
+                postgres: 'FOR SHARE ',
+                otherwise: '',
+            }) +
+            db.case({
+                mysql: 'ON DUPLICATE KEY UPDATE ',
+                otherwise:
+                    'ON CONFLICT(`fsentry_id`, `version_id`) DO UPDATE SET ',
+            }) +
+            `\`user_id\` = COALESCE(\`file_versions\`.\`user_id\`, ${given('user_id')}), ` +
+            `\`owner_id\` = ${given('owner_id')}, ` +
+            // The object store's word on a replaced one, over the writer's.
+            `\`size\` = CASE WHEN ${given('is_earlier')} THEN ${given('size')} ELSE \`file_versions\`.\`size\` END, ` +
+            `\`is_earlier\` = (\`file_versions\`.\`is_earlier\` OR ${given('is_earlier')})`;
+        const now = Date.now();
+        // Always in one order, so that two calls can't lock each other out.
+        const ordered = [...versions].sort(
+            (a, b) =>
+                a.entryId - b.entryId ||
+                Number(a.versionId > b.versionId) -
+                    Number(a.versionId < b.versionId),
+        );
+        for (const rows of chunk(ordered, CHUNK_ROWS)) {
+            await db.batchWrite(
+                rows.map((row) => ({
+                    statement,
+                    values: [
+                        row.versionId,
+                        row.userId,
+                        row.size,
+                        db.booleanValue(row.isEarlier),
+                        now,
+                        row.entryId,
+                        row.entryUuid,
+                    ],
+                })),
+                {
+                    singleRoundTrip: true,
+                    retryLockConflicts: true,
+                    readCommitted: true,
+                },
+            );
+        }
+    }
+
+    /** What the earlier versions of each account's files take up, in bytes. */
+    async getEarlierBytes(
+        ownerIds: number[],
+        { primary = false }: { primary?: boolean } = {},
+    ): Promise<Map<number, number>> {
+        const { db } = this.clients;
+        const bytes = new Map<number, number>();
+        for (const batch of chunk(ownerIds, CHUNK_ROWS)) {
+            // Added up per file first, which the index has in order.
+            const query =
+                'SELECT `held`.`owner_id`, SUM(`held`.`bytes`) AS `bytes` FROM (' +
+                'SELECT `owner_id`, `fsentry_id`, SUM(`size`) AS `bytes` FROM `file_versions` ' +
+                `WHERE \`owner_id\` IN (${placeholders(batch)}) AND \`is_earlier\` = ${db.booleanLiteral(true)} ` +
+                'GROUP BY `owner_id`, `fsentry_id`) AS `held` ' +
+                'JOIN `fsentries` ON `fsentries`.`id` = `held`.`fsentry_id` ' +
+                'AND `fsentries`.`user_id` = `held`.`owner_id` ' +
+                `WHERE ${NOT_PURGED_SQL} GROUP BY \`held\`.\`owner_id\``;
+            const params = [...batch, NOT_PURGED_PARAM];
+            const rows = primary
+                ? await db.pread(query, params)
+                : await db.readAlone(query, params);
+            for (const row of rows) {
+                bytes.set(Number(row.owner_id), Number(row.bytes));
+            }
+        }
+        return bytes;
+    }
+
+    /**
+     * Count the versions of files that are no longer `ownerId`'s towards
+     * whoever has them now, wherever they went since.
+     */
+    async releaseMoved(ownerId: number, signal: AbortSignal): Promise<void> {
+        const { db } = this.clients;
+        for (;;) {
+            signal.throwIfAborted();
+            const rows = await db.pread(
+                'SELECT DISTINCT v.`fsentry_id` FROM `file_versions` v ' +
+                    'JOIN `fsentries` e ON e.`id` = v.`fsentry_id` ' +
+                    'WHERE v.`owner_id` = ? AND e.`user_id` <> v.`owner_id` LIMIT ?',
+                [ownerId, CHUNK_ROWS],
+            );
+            if (rows.length === 0) return;
+            await db.write(
+                'UPDATE `file_versions` SET `owner_id` = (SELECT e.`user_id` ' +
+                    'FROM `fsentries` e WHERE e.`id` = `file_versions`.`fsentry_id`) ' +
+                    `WHERE \`fsentry_id\` IN (${placeholders(rows)})`,
+                rows.map((row) => row.fsentry_id),
+            );
+        }
+    }
+
+    /** Author ids by version id; a version without a known author is absent. */
+    async getAuthors(
+        entryId: number,
+        versionIds: string[],
+        { primary = false }: { primary?: boolean } = {},
+    ): Promise<Map<string, number>> {
+        if (versionIds.length === 0) return new Map();
+        const { db } = this.clients;
+        const query =
+            'SELECT `version_id`, `user_id` FROM `file_versions` ' +
+            'WHERE `fsentry_id` = ? AND `user_id` IS NOT NULL ' +
+            `AND \`version_id\` IN (${placeholders(versionIds)})`;
+        const params = [entryId, ...versionIds];
+        const rows = primary
+            ? await db.pread(query, params)
+            : await db.read(query, params);
+        return new Map(
+            rows.map((row) => [String(row.version_id), Number(row.user_id)]),
+        );
+    }
+}

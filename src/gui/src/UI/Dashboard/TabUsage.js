@@ -59,6 +59,7 @@ const TabUsage = {
                         <span> &middot; </span>
                         ${i18n('used_of', { used: '<span id="storage-used">--</span>', available: '<span id="storage-capacity">--</span>' }, false)}
                         <span id="storage-puter-used-w" style="display:none;">&nbsp;(<span id="storage-puter-used"></span> ${i18n('storage_puter_used')})</span>
+                        <span id="storage-versions-w" style="display:none;">&nbsp;(<span id="storage-versions"></span> ${i18n('storage_versions_used')})</span>
                     </div>
                 </div>
                 <div id="storage-bar-wrapper">
@@ -394,6 +395,9 @@ async function update_usage_details ($el_window) {
             const host_share = res.capacity ? (res.host_used - res.used) / res.capacity * 100 : 0;
             host_usage_percentage = Math.max(0, Math.min(100 - Number(usage_percentage), host_share)).toFixed(0);
         }
+
+        $('#storage-versions-w').toggle(!! res.versions);
+        if ( res.versions ) $('#storage-versions').text(window.byte_format(res.versions));
 
         $('#storage-used').html(window.byte_format(general_used));
         $('#storage-capacity').html(window.byte_format(res.capacity));

@@ -38,6 +38,7 @@ const css_paths = [
     '/lib/jquery-ui-1.13.2/jquery-ui.min.css',
     '/css/style.css',
     '/css/dashboard.css',
+    '/css/file-library.css',
 ];
 
 // Ordered list of JS scripts

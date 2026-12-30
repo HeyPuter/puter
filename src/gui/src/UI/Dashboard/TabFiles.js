@@ -55,6 +55,9 @@ import { is_owned_by_me } from '../../helpers/pathOwner.js';
 import parse_item_metadata from '../../helpers/parseItemMetadata.js';
 import { compareSharers, filterBySharer, fitSharedByWidth, sharerFilterHtml, sharerOf, summarizeSharers } from './sharedBy.js';
 import { paintAvatars } from '../../helpers/profilePictures.js';
+import { libraryEnabled } from './library/libraryClient.js';
+import { addFolderItems, addLibraryItems, addSelectionItems, isStillSelected, keepToSelection, updateSelectionBar } from './library/libraryMenu.js';
+import { LibrarySearch } from './library/LibrarySearch.js';
 
 const { html_encode, SelectionArea } = window;
 
@@ -357,6 +360,7 @@ const TabFiles = {
 
             const parentDir = path.dirname(file.path);
             if ( _this.currentPath !== parentDir ) return;
+            if ( _this.librarySearch?.holdsChange() ) return;
 
             // Trash is never listed in the explorer (sidebar has its own entry),
             // so a socket event must not re-add it either.
@@ -378,6 +382,7 @@ const TabFiles = {
             // may have opened meanwhile, or the row arrived another way.
             const icon = await _this.rowIcon(file);
             if ( _this.renderingDirectory || _this.currentPath !== parentDir ) return;
+            if ( _this.librarySearch?.holdsChange() ) return;
             if ( _this.$el_window.find(`.files-tab .files .item[data-uid='${file.uid}']`).length > 0 ) return;
 
             // If the directory was empty, drop the "No files in this directory."
@@ -713,6 +718,7 @@ const TabFiles = {
 
         this.createHeaderEventListeners($el_window);
         this.createSelectionActionListeners($el_window);
+        this.librarySearch = libraryEnabled('metadata') ? new LibrarySearch(this) : null;
         this.initRubberBandSelection();
         this.initNativeFileDrop();
 
@@ -817,6 +823,21 @@ const TabFiles = {
      * @returns {Promise<void>}
      */
     async refreshKeepingSelection (options = {}) {
+        if ( this.librarySearch?.holdsChange() ) return;
+        const restorePlace = this.rememberPlace();
+        const folder = this.currentPath;
+        await this.renderDirectory(folder, options);
+        // The user opened another folder meanwhile.
+        if ( this.currentPath === folder ) restorePlace();
+    },
+
+    /**
+     * Takes note of the selection, the keyboard/shift anchor and the scroll
+     * position before the rows are replaced.
+     *
+     * @returns {() => void} Puts them back, on the rows with the same uid
+     */
+    rememberPlace () {
         const $filesTab = this.$el_window.find('.files-tab');
         const $files = $filesTab.find('.files');
         const scrollTop = $files.scrollTop();
@@ -827,27 +848,24 @@ const TabFiles = {
             ? $(window.latest_selected_item).attr('data-uid')
             : null;
 
-        const folder = this.currentPath;
-        await this.renderDirectory(folder, options);
-        // The user opened another folder meanwhile.
-        if ( this.currentPath !== folder ) return;
-
-        if ( selectedUids.size > 0 ) {
-            $filesTab.find('.row').each(function () {
-                if ( selectedUids.has($(this).attr('data-uid')) ) {
-                    this.classList.add('selected');
-                }
-            });
-            this.updateFooterStats();
-        }
-        if ( anchorUid ) {
-            const anchorRow = $filesTab.find(`.row[data-uid="${anchorUid}"]`)[0];
-            if ( anchorRow ) {
-                window.latest_selected_item = anchorRow;
-                window.active_element = anchorRow;
+        return () => {
+            if ( selectedUids.size > 0 ) {
+                $filesTab.find('.row').each(function () {
+                    if ( selectedUids.has($(this).attr('data-uid')) ) {
+                        this.classList.add('selected');
+                    }
+                });
+                this.updateFooterStats();
             }
-        }
-        $files.scrollTop(scrollTop);
+            if ( anchorUid ) {
+                const anchorRow = $filesTab.find(`.row[data-uid="${anchorUid}"]`)[0];
+                if ( anchorRow ) {
+                    window.latest_selected_item = anchorRow;
+                    window.active_element = anchorRow;
+                }
+            }
+            $files.scrollTop(scrollTop);
+        };
     },
 
     /**
@@ -1883,6 +1901,8 @@ const TabFiles = {
             $actions.find('.delete-btn span').text(i18n('delete'));
         }
 
+        updateSelectionBar(this, selectedRows);
+
         // Whether the whole selection may be shared can need a lookup, so the
         // button stays hidden until the answer is in. A selection changed in
         // the meantime owns the bar, and this answer is discarded.
@@ -2247,6 +2267,16 @@ const TabFiles = {
     },
 
     /**
+     * Whether rows have the column that says who shared an item, or where a
+     * search found it.
+     *
+     * @returns {boolean}
+     */
+    hasOriginColumn () {
+        return this.currentPath === window.shared_path || !! this.librarySearch?.active;
+    },
+
+    /**
      * Applies the current column widths to the header and file rows.
      * Also truncates file names to fit the available width.
      * Resets to defaults if saved widths don't fit the current screen.
@@ -2258,8 +2288,7 @@ const TabFiles = {
         const $container = $filesTab.find('.files');
         const containerWidth = $container.width();
 
-        // Only the Shared view has a "Shared by" column.
-        const hasSharedBy = this.currentPath === window.shared_path;
+        const hasSharedBy = this.hasOriginColumn();
         let nameWidth = this.columnWidths.name;
         let sharedByWidth = this.columnWidths.sharedBy || 160;
         let sizeWidth = this.columnWidths.size || 100;
@@ -2332,7 +2361,7 @@ const TabFiles = {
         // Sizing an auto-width name fixes "Shared by" at the width it is laid
         // out at beside it, or it would spring back to its own and push the
         // name narrower than it was.
-        if ( column === 'name' && ! this.columnWidths.name && this.currentPath === window.shared_path ) {
+        if ( column === 'name' && ! this.columnWidths.name && this.hasOriginColumn() ) {
             const laidOut = this.$el_window.find('.files-tab .header .columns .item-shared-by').outerWidth();
             if ( laidOut ) this.columnWidths.sharedBy = Math.round(laidOut);
         }
@@ -2357,8 +2386,8 @@ const TabFiles = {
         };
         let fixed = COLUMN_FIXED_WIDTH;
         // Beside an auto-width name, "Shared by" is narrowed as applyColumnWidths lays it out.
-        const narrowsSharedBy = this.currentPath === window.shared_path && ! this.columnWidths.name;
-        if ( this.currentPath === window.shared_path ) {
+        const narrowsSharedBy = this.hasOriginColumn() && ! this.columnWidths.name;
+        if ( this.hasOriginColumn() ) {
             fixed += 4;
             widths.sharedBy = this.columnWidths.sharedBy || 160;
             if ( narrowsSharedBy ) {
@@ -2463,7 +2492,7 @@ const TabFiles = {
      * @returns {boolean}
      */
     acceptsNewItemsHere () {
-        return ! this.loadingFolder && this.acceptsNewItems(this.currentPath);
+        return ! this.loadingFolder && ! this.librarySearch?.active && this.acceptsNewItems(this.currentPath);
     },
 
     /**
@@ -2522,7 +2551,7 @@ const TabFiles = {
             { column: 'size', label: i18n('size') },
             { column: 'modified', label: i18n('date_modified') },
         ];
-        if ( this.currentPath === window.shared_path ) {
+        if ( this.currentPath === window.shared_path && ! this.librarySearch?.active ) {
             sortOptions.splice(1, 0, { column: 'shared_by', label: i18n('shared_by') });
         }
         const sortColumn = this.activeSortColumn();
@@ -2553,7 +2582,7 @@ const TabFiles = {
      * @returns {'name'|'size'|'modified'|'shared_by'}
      */
     activeSortColumn () {
-        if ( this.sortColumn === 'shared_by' && this.currentPath !== window.shared_path ) return 'name';
+        if ( this.sortColumn === 'shared_by' && (this.currentPath !== window.shared_path || this.librarySearch?.active) ) return 'name';
         return this.sortColumn;
     },
 
@@ -2579,6 +2608,8 @@ const TabFiles = {
      * @param {Object} file - The file object with name, size, modified, is_dir
      */
     insertAtSortedPosition ($newRow, file) {
+        // Search results stay where the search put them.
+        if ( this.librarySearch?.active ) return;
         const $container = this.$el_window.find('.files-tab .files');
         const $existingRows = $container.find('.item.row').not($newRow);
 
@@ -2682,7 +2713,8 @@ const TabFiles = {
         // in here too, and treating that as "already showing something" would
         // leave the pane blank once the spinner is taken away.
         if ( $files.find('.files-empty-notice').length > 0 ) return;
-        $files.append(`<div class="files-notice files-empty-notice">${i18n('folder_empty')}</div>`);
+        const text = this.librarySearch?.active ? 'library_no_results' : 'folder_empty';
+        $files.append(`<div class="files-notice files-empty-notice">${i18n(text)}</div>`);
     },
 
     /**
@@ -2858,6 +2890,8 @@ const TabFiles = {
      * @returns {void}
      */
     handleSort (column) {
+        // Among search results that column is the location.
+        if ( column === 'shared_by' && this.librarySearch?.active ) return;
         // Against the column on screen: outside Shared, a saved "Shared by"
         // sort shows as name, so clicking Name flips that order.
         if ( this.activeSortColumn() === column ) {
@@ -2868,7 +2902,8 @@ const TabFiles = {
         this.sortColumn = column;
 
         this.updateSortIndicators();
-        this.refreshKeepingSelection();
+        if ( this.librarySearch?.active ) this.librarySearch.redraw();
+        else this.refreshKeepingSelection();
 
         // Persisting is best-effort and must not hold up the re-sort: awaited,
         // the two writes added two round-trips before anything moved.
@@ -2902,7 +2937,7 @@ const TabFiles = {
      */
     syncSharedViewChrome () {
         const $filesTab = this.$el_window.find('.files-tab');
-        const isSharedView = this.currentPath === window.shared_path;
+        const isSharedView = this.hasOriginColumn();
         if ( $filesTab.hasClass('shared-view') === isSharedView ) return;
         $filesTab.toggleClass('shared-view', isSharedView);
         if ( ! isSharedView ) $filesTab.find('.shared-people-filter').empty().prop('hidden', true);
@@ -2977,6 +3012,7 @@ const TabFiles = {
      */
     async renderDirectory (target, options = {}) {
         if ( ! options.force && this.renderBlocked() ) return;
+        if ( this.librarySearch?.holdsRender(target, options) ) return;
         this.renderingDirectory = true;
         // A newer render supersedes this one; past each await, a superseded
         // render stops without touching the listing or the flags.
@@ -3088,6 +3124,7 @@ const TabFiles = {
             this.sharerFilter = null;
         }
         this.syncSharedViewChrome();
+        this.librarySearch?.folderChanged();
 
         // Update browser URL to reflect current file path (only when Files tab is active)
         if ( !options.skipUrlUpdate && window.is_dashboard_mode && this.isDashboardFilesActive() ) {
@@ -3470,10 +3507,11 @@ const TabFiles = {
             this.trashedNames.set(file.path, metadata.original_name);
         }
         if ( ! iconResult ) iconResult = await this.rowIcon(file);
-        const row = createFileRow(file, iconResult, { sharedView: this.currentPath === window.shared_path });
+        const sharedView = this.currentPath === window.shared_path && ! this.librarySearch?.active;
+        const row = createFileRow(file, iconResult, { sharedView });
         $(row).data('fsentry', file);
         this.$el_window.find('.files-tab .files').append(row);
-        if ( this.currentPath === window.shared_path ) paintAvatars(row);
+        if ( sharedView ) paintAvatars(row);
 
         this.createItemListeners(row, file);
         // The image itself, not its URL: an overwrite deletes the old
@@ -3707,7 +3745,7 @@ const TabFiles = {
             if ( e.target.classList.contains('item-name-editor') ) return;
             if ( e.target.classList.contains('item-more') ) {
                 if ( isPending() ) return;
-                this.handleMoreClick(el_item, file, e.target, lastPointerType === 'touch');
+                this.openRowMenu(el_item, file, { byTouch: lastPointerType === 'touch', button: e.target });
                 return;
             }
 
@@ -3905,7 +3943,7 @@ const TabFiles = {
         });
 
         // Right-click context menu handler (desktop) and taphold (touch devices)
-        $(el_item).on('contextmenu taphold', async (e) => {
+        $(el_item).on('contextmenu taphold', (e) => {
             // The name field keeps the browser's own menu and long-press
             // text selection; the listing's menu mustn't take it either.
             if ( e.target.classList.contains('item-name-editor') ) {
@@ -3932,35 +3970,10 @@ const TabFiles = {
             e.preventDefault();
             e.stopPropagation();
 
-            const selectedRows = _this.$el_window[0].querySelectorAll('.files-tab .row.selected');
-            const isMultiSelection = selectedRows.length > 1 && el_item.classList.contains('selected');
-            const items = isMultiSelection
-                ? await _this.generateMultiSelectContextMenu(selectedRows)
-                : await _this.generateContextMenuItems(el_item, file);
-            // The sheet's title names what the menu acts on — the whole
-            // selection, not just the row the long-press landed on.
-            const menuTitle = isMultiSelection
-                ? i18n('items_count_other', { count: selectedRows.length }, false)
-                : $(el_item).attr('data-name');
-
-            // The touch sheet is for touch interactions and touch-first
-            // devices. A mouse right-click gets the desktop menu at the
-            // cursor — including on touch-capable laptops, whose right-clicks
-            // used to land in the sheet (centered over the row, nowhere near
-            // the pointer) via a maxTouchPoints check.
-            const touchInvoked = e.type === 'taphold' || lastPointerType === 'touch';
-            if ( window.isMobile.phone || window.isMobile.tablet || isTouchPrimaryDevice() || touchInvoked ) {
-                const modal = new ContextMenuModal();
-                modal.show(items, el_item.getBoundingClientRect(), { title: menuTitle });
-            } else {
-                // Keep the row visually active while its menu is open — the
-                // pointer moves onto the menu, so :hover alone would drop it.
-                // Class managed manually rather than via parent_element, whose
-                // inline overflow side effects would break the row's layout.
-                const releaseCtxState = _this.markRowContextMenuOpen(el_item);
-                const menu = UIContextMenu({ items: items, position: { left: e.pageX, top: e.pageY } });
-                menu.onClose = releaseCtxState;
-            }
+            _this.openRowMenu(el_item, file, {
+                byTouch: e.type === 'taphold' || lastPointerType === 'touch',
+                position: { left: e.pageX, top: e.pageY },
+            });
         });
 
         // Skip header row for drag-and-drop
@@ -4628,10 +4641,11 @@ const TabFiles = {
 
         const totalSize = this.calculateTotalSize(allRows);
         const selectedSize = this.calculateTotalSize(selectedRows);
+        this.librarySearch?.rowMenu.selectionChanged();
 
         const countText = count => i18n(count === 1 ? 'items_count_one' : 'items_count_other', { count }, false);
         $footer.find('.files-footer-item-count').text(
-            `${countText(totalCount)} · ${this.formatFileSize(totalSize)}`,
+            this.librarySearch?.countText() ?? `${countText(totalCount)} · ${this.formatFileSize(totalSize)}`,
         );
 
         if ( selectedCount > 0 ) {
@@ -4652,7 +4666,7 @@ const TabFiles = {
 
         // The floating action bar only appears in select mode (narrow
         // screens); elsewhere multi-selection relies on the context menu.
-        if ( this.selectModeActive && selectedCount >= 1 ) {
+        if ( this.selectModeActive && selectedCount >= 1 && ! this.librarySearch?.isStale ) {
             $selectionActions.addClass('visible');
             this.updateSelectionActionsState(selectedRows);
         } else {
@@ -4752,7 +4766,9 @@ const TabFiles = {
             .catch(err => console.warn('Could not save view_mode:', err));
 
         // Refresh content to update icons for the new view mode
-        if ( this.currentPath ) {
+        if ( this.librarySearch?.active ) {
+            this.librarySearch.redraw();
+        } else if ( this.currentPath ) {
             this.refreshKeepingSelection();
         }
     },
@@ -5053,15 +5069,6 @@ const TabFiles = {
     },
 
     /**
-     * Handles click on the "more" button (three dots) for a file row.
-     *
-     * Shows appropriate context menu for single or multi-selection.
-     *
-     * @param {HTMLElement} rowElement - The row element that was clicked
-     * @param {Object} file - The file/folder object data
-     * @returns {Promise<void>}
-     */
-    /**
      * Marks a row as visually active for an open context menu and returns
      * the release function for that menu's onClose. Menus can overlap on the
      * same row (e.g. right-click while the '⋯' menu is still open): the newer
@@ -5082,43 +5089,60 @@ const TabFiles = {
         };
     },
 
-    async handleMoreClick (rowElement, file, targetElement, fromTouch) {
+    /**
+     * Opens the menu of a row, or of everything selected when the row is part
+     * of the selection.
+     *
+     * @param {HTMLElement} row
+     * @param {Object} file - The file/folder object data
+     * @param {Object} opts
+     * @param {boolean} opts.byTouch - Whether it was asked for by touch
+     * @param {HTMLElement} [opts.button] - The row's '⋯' button, when it was that
+     * @param {Object} [opts.position] - Where the pointer was, otherwise
+     * @returns {Promise<void>}
+     */
+    async openRowMenu (row, file, { byTouch, button, position }) {
         const selectedRows = this.$el_window[0].querySelectorAll('.files-tab .row.selected');
-        const isMultiSelection = selectedRows.length > 1 && rowElement.classList.contains('selected');
+        const isMultiSelection = selectedRows.length > 1 && row.classList.contains('selected');
+        const { librarySearch } = this;
+        const isLastAsked = librarySearch?.rowMenu.ask();
+        const isStillFor = librarySearch && isMultiSelection ? isStillSelected(this, selectedRows) : undefined;
         const items = isMultiSelection
             ? await this.generateMultiSelectContextMenu(selectedRows)
-            : await this.generateContextMenuItems(rowElement, file);
+            : await this.generateContextMenuItems(row, file);
+        if ( ! items || (librarySearch && (! isLastAsked() || librarySearch.isPast(row))) ) return;
 
-        // The touch sheet for touch taps and touch-first devices; a mouse
-        // click gets the desktop menu anchored to the button, also on
-        // touch-capable laptops.
-        if ( window.isMobile.phone || window.isMobile.tablet || isTouchPrimaryDevice() || fromTouch ) {
-            const targetRect = targetElement.getBoundingClientRect();
+        // The touch sheet is for touch interactions and touch-first devices; a
+        // mouse gets the desktop menu, also on touch-capable laptops.
+        if ( window.isMobile.phone || window.isMobile.tablet || isTouchPrimaryDevice() || byTouch ) {
             const modal = new ContextMenuModal();
-            modal.show(items, targetRect, {
+            modal.show(items, (button ?? row).getBoundingClientRect(), {
+                // What the menu acts on: the whole selection, not just this row.
                 title: isMultiSelection
                     ? i18n('items_count_other', { count: selectedRows.length }, false)
-                    : $(rowElement).attr('data-name'),
+                    : $(row).attr('data-name'),
             });
-        } else {
-            // The '⋯' click doesn't select the row, so without this class the
-            // row would lose all visual state the moment the pointer moves
-            // onto the menu (same treatment as the right-click handler).
-            const releaseCtxState = this.markRowContextMenuOpen(rowElement);
-            // Anchor the menu to the button — below it, right edges aligned —
-            // rather than at the pointer, and keep the button in its active
-            // state until the menu closes.
-            const btnRect = targetElement.getBoundingClientRect();
-            targetElement.classList.add('has-open-contextmenu');
-            const menu = UIContextMenu({
-                items: items,
-                position: { top: btnRect.bottom, right: btnRect.right },
-            });
-            menu.onClose = () => {
-                targetElement.classList.remove('has-open-contextmenu');
-                releaseCtxState();
-            };
+            // None opens while another is there.
+            if ( librarySearch && modal.backdrop ) {
+                modal.onClose = librarySearch.rowMenu.opened(() => modal.close(), isStillFor);
+            }
+            return;
         }
+        // Keep the row visually active while its menu is open: the pointer
+        // moves onto the menu, and '⋯' doesn't select the row. Class managed
+        // manually rather than via parent_element, whose inline overflow side
+        // effects would break the row's layout.
+        const releaseCtxState = this.markRowContextMenuOpen(row);
+        button?.classList.add('has-open-contextmenu');
+        // Below the button, right edges aligned, rather than at the pointer.
+        const rect = button?.getBoundingClientRect();
+        const menu = UIContextMenu({ items, position: rect ? { top: rect.bottom, right: rect.right } : position });
+        const forget = librarySearch?.rowMenu.opened(() => menu.cancel({ fade: false }), isStillFor);
+        menu.onClose = () => {
+            button?.classList.remove('has-open-contextmenu');
+            releaseCtxState();
+            forget?.();
+        };
     },
 
     /**
@@ -5164,6 +5188,7 @@ const TabFiles = {
                     path: item_path,
                     uid,
                     $container: _this.$el_window,
+                    onDetailsChanged: () => _this.librarySearch?.refreshSoon(),
                 });
             },
             onPublishWebsite: ({ name, path: item_path }) => {
@@ -5183,6 +5208,7 @@ const TabFiles = {
                 });
             },
         });
+        if ( ! is_trash && ! is_trashed ) await addLibraryItems(menu_items, { tab: _this, row: el_item, fsentry: options });
 
         return menu_items;
     },
@@ -5193,7 +5219,7 @@ const TabFiles = {
      * Provides bulk operations like download, cut, copy, and delete.
      *
      * @param {NodeList|Array<HTMLElement>} selectedRows - The selected row elements
-     * @returns {Promise<Array>} Array of menu item objects
+     * @returns {Promise<Array|null>} Menu item objects; null with the file library, once others are selected
      */
     async generateMultiSelectContextMenu (selectedRows) {
         const _this = this;
@@ -5234,6 +5260,7 @@ const TabFiles = {
             });
 
             items.push('-');
+            await addSelectionItems(items, { tab: _this, rows: selectedRows });
         }
 
         // Cut and Delete move items, which a shared root or a read-only share
@@ -5290,7 +5317,7 @@ const TabFiles = {
             });
         }
 
-        return items;
+        return this.librarySearch ? keepToSelection(items, { tab: this, rows: selectedRows }) : items;
     },
 
     /**
@@ -5306,6 +5333,8 @@ const TabFiles = {
         const targetPath = folderPath || this.currentPath;
 
         if ( ! targetPath ) return [];
+        // Its rows aren't on screen to add to.
+        if ( targetPath === this.currentPath && this.librarySearch?.active ) return this.librarySearch.contextMenu();
 
         const isTrashFolder = targetPath === window.trash_path;
         const isTrashedPath = targetPath.startsWith(`${window.trash_path}/`);
@@ -5527,6 +5556,7 @@ const TabFiles = {
                         openPublishWebsiteDialog({ name: targetName, path: targetPath, $container: _this.$el_window });
                     },
                 });
+                addFolderItems(items, { tab: _this, path: targetPath, name: targetName });
             }
 
             items.push({

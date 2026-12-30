@@ -2372,6 +2372,15 @@ describe('ACLService.check — anyone with the link', () => {
         ).not.toHaveBeenCalled();
     });
 
+    it('leaves the link out when asked for the actor’s own reach', async () => {
+        const service = linked(makeService(), '/owner/docs', 'read');
+        expect(
+            await service.check(stranger, resource('/owner/docs'), 'read', {
+                anyoneLinks: false,
+            }),
+        ).toBe(false);
+    });
+
     it('does not reach a sibling of the linked node', async () => {
         const service = linked(makeService(), '/owner/docs', 'write');
         expect(

@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { FileSearchField } from '../../services/fileSearch/FileSearchQueryService.js';
+import type { MetadataValue } from '../../stores/fileMetadata/types.js';
 import type { FSEntrySubdomain } from '../../stores/fs/FSEntry.js';
 import type {
     CompleteWriteResponse,
@@ -56,6 +58,8 @@ export interface ClientFSEntry {
     hasWebsite: boolean;
     suggestedApps: unknown[];
     isShared?: boolean | null;
+    /** Only when asked for, and only if the caller can read the item. */
+    customMetadata?: Record<string, MetadataValue>;
 
     id?: never;
     userId?: never;
@@ -102,3 +106,22 @@ export type ClientReaddirEntry = ClientFSEntry & {
     thumbnail: string | null;
     associatedApp: Record<string, unknown> | null;
 };
+
+/** What `/fs/search` answers when asked for more than a name search. */
+export interface ClientSearchResult {
+    items: ClientReaddirEntry[];
+    cursor?: string;
+    total?: number;
+    /** Files are still being indexed, so some may be missing. */
+    indexing?: true;
+    /** More is shared with the account than one search looks in. */
+    sharesOmitted?: true;
+}
+
+/** What `/fs/search/counts` answers; what took too long to count is missing. */
+export interface ClientSearchCounts {
+    total?: number;
+    fields: FileSearchField[];
+    indexing?: true;
+    sharesOmitted?: true;
+}

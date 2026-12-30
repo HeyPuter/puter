@@ -1,0 +1,390 @@
+/* The page at /s/<token>. Standalone: it loads no other GUI stylesheet. */
+:root {
+    color-scheme: light dark;
+    --link-background: #ffffff;
+    --link-surface: #f5f5f5;
+    --link-hover: #e8e8e8;
+    --link-border: #e0e0e0;
+    --link-text: #1e293b;
+    --link-text-muted: #5f6b7d;
+    --link-accent: hsl(213.05, 74.22%, 45%);
+    --link-focus: hsl(213.05, 74.22%, 45%);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --link-background: #1e1e1e;
+        --link-surface: #262626;
+        --link-hover: #333333;
+        --link-border: #3d3d3d;
+        --link-text: #e2e8f0;
+        --link-text-muted: #a1a1aa;
+        --link-focus: hsl(213.05, 74.22%, 65%);
+    }
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+body {
+    font-family: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 15px;
+    line-height: 1.45;
+    color: var(--link-text);
+    background: var(--link-background);
+    -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+p,
+ul,
+ol {
+    margin: 0;
+    padding: 0;
+}
+
+h1 {
+    font-size: 22px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+h1:focus {
+    outline: none;
+}
+
+:focus-visible {
+    outline: 2px solid var(--link-focus);
+    outline-offset: 2px;
+}
+
+noscript,
+#public-link {
+    display: block;
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 32px 24px 48px;
+}
+
+#public-link[aria-busy="true"] {
+    opacity: .6;
+}
+
+#public-link > header {
+    margin-bottom: 24px;
+}
+
+.public-link-details {
+    margin-top: 4px;
+    color: var(--link-text-muted);
+}
+
+/* Until the first answer; matches the other standalone pages' spinner. */
+#public-link:empty::after {
+    content: '';
+    display: block;
+    width: 22px;
+    height: 22px;
+    margin: 30vh auto 0;
+    border: 2px solid var(--link-border);
+    border-top-color: var(--link-text-muted);
+    border-radius: 50%;
+    animation: public-link-spin .7s linear infinite;
+}
+
+@keyframes public-link-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #public-link:empty::after { animation-duration: 1.6s; }
+}
+
+/* -- Folder path -- */
+
+#public-link nav ol {
+    display: flex;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    list-style: none;
+    color: var(--link-text-muted);
+}
+
+#public-link nav li {
+    overflow-wrap: anywhere;
+}
+
+#public-link nav li + li::before {
+    content: '/';
+    margin: 0 6px;
+}
+
+#public-link nav button {
+    padding: 0;
+    border: 0;
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+    background: none;
+    cursor: pointer;
+}
+
+/* -- Grid -- */
+
+.public-link-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 20px 16px;
+    list-style: none;
+}
+
+.public-link-tile {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    background: none;
+    cursor: pointer;
+}
+
+.public-link-picture {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    aspect-ratio: 1;
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--link-surface);
+}
+
+.public-link-tile:hover .public-link-picture {
+    background: var(--link-hover);
+}
+
+.public-link-picture img:not(.public-link-icon) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.public-link-icon {
+    width: 56px;
+    height: 56px;
+}
+
+.public-link-name {
+    display: block;
+    margin-top: 8px;
+    padding: 0 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.public-link-more {
+    display: block;
+    margin: 32px auto 0;
+}
+
+.public-link-empty {
+    padding: 48px 0;
+    text-align: center;
+    color: var(--link-text-muted);
+}
+
+/* -- One file -- */
+
+.public-link-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-height: 200px;
+    color: var(--link-text-muted);
+}
+
+.public-link-stage img:not(.public-link-icon) {
+    max-width: 100%;
+    max-height: calc(100dvh - 240px);
+    border-radius: 4px;
+}
+
+#public-link > .public-link-download {
+    display: table;
+    margin: 24px auto 0;
+}
+
+.public-link-button {
+    display: inline-block;
+    min-height: 40px;
+    padding: 9px 18px;
+    border: 1px solid var(--link-border);
+    border-radius: 6px;
+    font: inherit;
+    line-height: 20px;
+    text-align: center;
+    text-decoration: none;
+    color: var(--link-text);
+    background: var(--link-background);
+    cursor: pointer;
+}
+
+.public-link-button:hover {
+    background: var(--link-hover);
+}
+
+.public-link-button:disabled {
+    opacity: .5;
+    cursor: default;
+}
+
+.public-link-download,
+.public-link-download:hover {
+    border-color: transparent;
+    color: #ffffff;
+    background: var(--link-accent);
+}
+
+/* -- Viewer -- */
+
+.public-link-viewer {
+    width: 100%;
+    max-width: 1100px;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    color: var(--link-text);
+    background: var(--link-background);
+}
+
+.public-link-viewer::backdrop {
+    background: rgba(0, 0, 0, .7);
+}
+
+.public-link-viewer-panel {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - 80px);
+    padding: 20px;
+}
+
+.public-link-viewer header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 16px;
+}
+
+.public-link-viewer header > div {
+    min-width: 0;
+}
+
+.public-link-viewer h2 {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 17px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.public-link-viewer-body {
+    flex: 1;
+    min-height: 0;
+}
+
+.public-link-viewer .public-link-stage {
+    height: 100%;
+    min-height: 0;
+}
+
+.public-link-viewer .public-link-stage img:not(.public-link-icon) {
+    max-height: 100%;
+}
+
+.public-link-viewer-actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 16px;
+}
+
+/* -- Messages -- */
+
+.public-link-message {
+    max-width: 420px;
+    margin: 20vh auto 0;
+    text-align: center;
+}
+
+.public-link-message > * + * {
+    margin-top: 12px;
+}
+
+.public-link-status {
+    position: fixed;
+    right: 0;
+    bottom: 24px;
+    left: 0;
+    width: fit-content;
+    max-width: calc(100% - 32px);
+    margin: 0 auto;
+    padding: 10px 16px;
+    border: 1px solid var(--link-border);
+    border-radius: 6px;
+    background: var(--link-surface);
+}
+
+.public-link-status:empty {
+    padding: 0;
+    border: 0;
+}
+
+@media (max-width: 600px) {
+    noscript,
+    #public-link {
+        padding: 20px 16px 40px;
+    }
+
+    .public-link-grid {
+        grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+        gap: 16px 12px;
+    }
+
+    .public-link-viewer {
+        max-width: none;
+        margin: 0;
+        border-radius: 0;
+    }
+
+    .public-link-viewer-panel {
+        height: 100dvh;
+        padding: 16px;
+    }
+
+    .public-link-viewer-actions .public-link-button {
+        padding: 9px 14px;
+    }
+}

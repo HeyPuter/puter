@@ -20,11 +20,13 @@
 import type { Request } from 'express';
 import { HttpError } from './HttpError';
 
+/** Whether `value` is an object with fields: not null, and not an array. */
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /** `value` when it is a plain object, else an empty record. */
 export const asRecord = (value: unknown): Record<string, unknown> =>
-    value && typeof value === 'object' && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : {};
+    isRecord(value) ? value : {};
 
 /** `Number(value)`, but NaN for an object or array: converting one can throw. */
 export const asNumber = (value: unknown): number =>
@@ -33,10 +35,10 @@ export const asNumber = (value: unknown): number =>
 /** The parsed body as a plain object; 400 when it is missing or not one. */
 export const bodyRecord = (req: Request): Record<string, unknown> => {
     const body = req.body;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    if (!isRecord(body)) {
         throw new HttpError(400, 'body must be an object', {
             legacyCode: 'bad_request',
         });
     }
-    return body as Record<string, unknown>;
+    return body;
 };

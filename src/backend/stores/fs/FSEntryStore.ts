@@ -43,6 +43,7 @@ import {
 } from '../../util/concurrency.js';
 import { isMissingParentViolation } from '../../util/dbError.js';
 import { entryNamesMatch } from '../../util/entryNames.js';
+import { fileLibraryFor } from '../../util/fileLibrary.js';
 import { fitsCharset } from '../../util/narrowCharset.js';
 import { PURGE_ROOT_PREFIX } from '../../util/purgeRoot.js';
 import { escapeLike } from '../../util/sqlLike.js';
@@ -50,7 +51,12 @@ import {
     keysetPage,
     normalizeLimit,
     openCursor,
+    sealCursor,
 } from '../../util/pagination.js';
+import {
+    copyMetadataStatements,
+    type MetadataCopy,
+} from '../fileMetadata/copyMetadata.js';
 import type { puterStores } from '../index.js';
 import { WORKER_SUBDOMAIN_PREFIX } from '../subdomain/SubdomainStore.js';
 import { PuterStore, readCacheValues } from '../types.js';
@@ -151,16 +157,34 @@ const sortValue = (
     }
 };
 
+/** A page of a listing, `cursor` being set while there is more. */
+export interface FSEntryPage {
+    entries: FSEntry[];
+    cursor?: string;
+    /** The cursor had the page ended with this one of its entries. */
+    cursorAfter: (entry: FSEntry) => string | undefined;
+}
+
 const thumbnailEntryNotFound = () =>
     new HttpError(404, 'File entry was not found for thumbnail update', {
         legacyCode: 'not_found',
     });
 
-/** A `replaceOnly` write whose row moved, was replaced or was deleted. */
-export const writeTargetChanged = () =>
-    new HttpError(409, 'Write target changed mid-write', {
-        legacyCode: 'conflict',
+/** A write meant for one file (`expectedUid`) that is not at the path. */
+export const unexpectedWriteTarget = () =>
+    new HttpError(409, 'The file at this path is not the expected one', {
+        legacyCode: 'write_target_changed',
     });
+
+/** A `replaceOnly` write whose row moved, was replaced or was deleted. */
+export const writeTargetChanged = ({
+    expectedUid,
+}: Pick<FSEntryCreateInput, 'expectedUid'> = {}) =>
+    expectedUid === undefined
+        ? new HttpError(409, 'Write target changed mid-write', {
+              legacyCode: 'conflict',
+          })
+        : unexpectedWriteTarget();
 
 const ENTRY_CACHE_TTL_SECONDS = 60;
 const entryCacheKey = (
@@ -200,8 +224,8 @@ export const ENTRY_BROADCAST_CAP = 10_000;
 const PATH_COLUMN_MAX = 4096;
 const PURGE_ROOT_NAME_PATTERN = `${escapeLike(PURGE_ROOT_PREFIX)}%`;
 /** Entries waiting in a purge root are deleted to their owner and not counted. */
-const NOT_PURGED_SQL = "(path IS NULL OR path NOT LIKE ? ESCAPE '!')";
-const NOT_PURGED_PARAM = `/${PURGE_ROOT_NAME_PATTERN}`;
+export const NOT_PURGED_SQL = "(path IS NULL OR path NOT LIKE ? ESCAPE '!')";
+export const NOT_PURGED_PARAM = `/${PURGE_ROOT_NAME_PATTERN}`;
 /** A top-level directory holding entries on their way to being removed. */
 export const isPurgeRoot = (
     entry: Pick<FSEntry, 'isDir' | 'parentUid' | 'name'>,
@@ -1563,6 +1587,15 @@ export class FSEntryStore extends PuterStore {
         };
     }
 
+    /** Writes the path of rows older than the `path` column, some at a time. */
+    async fillMissingPaths(uuids: string[]): Promise<void> {
+        await runWithConcurrencyLimit(
+            uuids,
+            LINEAGE_LOOKUP_CONCURRENCY,
+            (uuid) => this.#healEntryPathByLineageUp(uuid),
+        );
+    }
+
     /**
      * Replaces each path-less entry (a row older than the `path` column) with
      * its healed row, a bounded number of heals at a time. Mutates `entries`.
@@ -1831,18 +1864,20 @@ export class FSEntryStore extends PuterStore {
 
     /**
      * Set an entry's thumbnail with no owner check; the caller authorizes. Only
-     * a row that still holds `expected.thumbnail`, or was last modified at
-     * `expected.modified`, changes. Whether a row changed, whatever the cache
-     * refresh after it finds.
+     * a row that still holds `expected.thumbnail` (null for none), or was last
+     * modified at `expected.modified`, changes. Whether a row changed, whatever
+     * the cache refresh after it finds.
      */
     async updateEntryThumbnailByUuid(
         uuid: string,
         thumbnail: string | null,
-        expected: { thumbnail?: string; modified?: number } = {},
+        expected: { thumbnail?: string | null; modified?: number } = {},
     ): Promise<boolean> {
         let sql = 'UPDATE fsentries SET thumbnail = ? WHERE uuid = ?';
         const params: unknown[] = [thumbnail, uuid];
-        if (expected.thumbnail !== undefined) {
+        if (expected.thumbnail === null) {
+            sql += ' AND thumbnail IS NULL';
+        } else if (expected.thumbnail !== undefined) {
             sql += ' AND thumbnail = ?';
             params.push(expected.thumbnail);
         }
@@ -2317,7 +2352,7 @@ export class FSEntryStore extends PuterStore {
             const updateOperations: Array<{
                 existingEntry: FSEntry;
                 updatedEntry: FSEntry;
-                replaceOnly: boolean;
+                input: FSEntryCreateInput;
                 statement: string;
                 values: unknown[];
             }> = [];
@@ -2358,7 +2393,7 @@ export class FSEntryStore extends PuterStore {
                     }
                     if (existingEntry.uuid !== entry.input.uuid) {
                         if (entry.input.replaceOnly) {
-                            throw writeTargetChanged();
+                            throw writeTargetChanged(entry.input);
                         }
                         updatedResultsByIndex.set(entry.index, existingEntry);
                         continue;
@@ -2373,7 +2408,7 @@ export class FSEntryStore extends PuterStore {
                     updateOperations.push({
                         existingEntry,
                         updatedEntry: overwrite.updatedEntry,
-                        replaceOnly: Boolean(entry.input.replaceOnly),
+                        input: entry.input,
                         statement: overwrite.statement,
                         values: overwrite.values,
                     });
@@ -2384,7 +2419,9 @@ export class FSEntryStore extends PuterStore {
                     continue;
                 }
 
-                if (entry.input.replaceOnly) throw writeTargetChanged();
+                if (entry.input.replaceOnly) {
+                    throw writeTargetChanged(entry.input);
+                }
                 insertCandidates.push(entry);
             }
 
@@ -2397,8 +2434,11 @@ export class FSEntryStore extends PuterStore {
                             operation.statement,
                             operation.values,
                         );
-                        if (operation.replaceOnly && written.affectedRows < 1) {
-                            throw writeTargetChanged();
+                        if (
+                            operation.input.replaceOnly &&
+                            written.affectedRows < 1
+                        ) {
+                            throw writeTargetChanged(operation.input);
                         }
                         return written;
                     }),
@@ -2495,7 +2535,7 @@ export class FSEntryStore extends PuterStore {
                     // detecting uuids missing from the post-INSERT SELECT
                     // and running the same overwrite-or-409 logic the
                     // upfront existence check uses.
-                    const written = await this.clients.db.write(
+                    const written = await this.#insertRows(
                         `${this.#insertIgnoreIntoFsentriesSql()} (
                             uuid,
                             bucket,
@@ -2517,6 +2557,11 @@ export class FSEntryStore extends PuterStore {
                             size
                         ) VALUES ${valuePlaceholders.join(', ')}${this.clients.db.insertIgnoreSuffix()}`,
                         values,
+                        insertChunk.flatMap(({ input: { copyOf, uuid } }) =>
+                            copyOf === undefined
+                                ? []
+                                : [{ sourceId: copyOf, copyUid: uuid }],
+                        ),
                     );
 
                     const [onlyRow] = rows;
@@ -2810,6 +2855,29 @@ export class FSEntryStore extends PuterStore {
     }
 
     /**
+     * Run an INSERT into fsentries, giving the rows among them that are copies
+     * their sources' metadata in the same transaction.
+     */
+    async #insertRows(
+        statement: string,
+        values: unknown[],
+        copies: MetadataCopy[],
+    ): Promise<WriteResult> {
+        const { db } = this.clients;
+        if (copies.length === 0) return db.write(statement, values);
+        const [written] = await db.batchWrite(
+            [{ statement, values }, ...copyMetadataStatements(copies)],
+            {
+                singleRoundTrip: true,
+                retryLockConflicts: true,
+                // Also keeps the metadata copied from unlocked.
+                readCommitted: true,
+            },
+        );
+        return written!;
+    }
+
+    /**
      * `row` with its new id, when the write proves the database stored it as
      * sent: one row inserted, no warning (a truncated or converted value warns)
      * and an id. Null otherwise, and for values stored without a warning but
@@ -2976,14 +3044,16 @@ export class FSEntryStore extends PuterStore {
 
     /**
      * A write whose row names others, such as its parent. A cached or replica
-     * copy can still show one the primary has deleted.
+     * copy can still show one the primary has deleted. `copies` as in
+     * `#insertRows`.
      */
     async #writeReferencing(
         sql: string,
         params: unknown[],
+        copies: MetadataCopy[] = [],
     ): Promise<WriteResult> {
         try {
-            return await this.clients.db.write(sql, params);
+            return await this.#insertRows(sql, params, copies);
         } catch (err) {
             if (!isMissingParentViolation(err)) throw err;
             throw new HttpError(
@@ -3019,6 +3089,7 @@ export class FSEntryStore extends PuterStore {
         immutable?: boolean;
         isPublic?: boolean | null;
         thumbnail?: string | null;
+        copyOf?: number;
     }): Promise<FSEntry> {
         const uuid = uuidv4();
         const now = Math.floor(Date.now() / 1000);
@@ -3091,6 +3162,9 @@ export class FSEntryStore extends PuterStore {
                 now,
                 0,
             ],
+            input.copyOf === undefined
+                ? []
+                : [{ sourceId: input.copyOf, copyUid: uuid }],
         );
 
         // The insert supplied every column; the rest take their schema default
@@ -3251,7 +3325,7 @@ export class FSEntryStore extends PuterStore {
             sortBy?: 'name' | 'modified' | 'type' | 'size' | null;
             sortOrder?: 'asc' | 'desc' | null;
         } = {},
-    ): Promise<{ entries: FSEntry[]; cursor?: string }> {
+    ): Promise<FSEntryPage> {
         const payload = openCursor(
             options.cursor,
             this.config.jwt_secret_v2,
@@ -3295,19 +3369,12 @@ export class FSEntryStore extends PuterStore {
             params,
         )) as unknown as FSEntryRow[];
 
-        const page = keysetPage(
-            rows,
-            limit,
-            this.config.jwt_secret_v2,
-            (last) => ({
-                v: sortValue(last, sortBy, 'name'),
-                id: Number(last.id),
-                s: sortBy,
-                o: sortOrder,
-            }),
-        );
-        const entries = await this.#finalizeChildEntries(page.rows);
-        return { entries, ...(page.cursor ? { cursor: page.cursor } : {}) };
+        return this.#entryPage(rows, limit, (last) => ({
+            v: sortValue(last, sortBy, 'name'),
+            id: Number(last.id),
+            s: sortBy,
+            o: sortOrder,
+        }));
     }
 
     async countChildren(parentUid: string): Promise<number> {
@@ -3328,6 +3395,25 @@ export class FSEntryStore extends PuterStore {
             [parentUid],
         );
         return rows.length > 0;
+    }
+
+    /** `rows` are one more than `limit` while there is a next page. */
+    async #entryPage(
+        rows: FSEntryRow[],
+        limit: number,
+        position: (last: FSEntryRow) => Record<string, unknown>,
+    ): Promise<FSEntryPage> {
+        const secret = this.config.jwt_secret_v2;
+        const page = keysetPage(rows, limit, secret, position);
+        const entries = await this.#finalizeChildEntries(page.rows);
+        return {
+            entries,
+            ...(page.cursor ? { cursor: page.cursor } : {}),
+            cursorAfter: ({ id }) => {
+                const last = page.rows.find((row) => Number(row.id) === id);
+                return last && sealCursor(position(last), secret);
+            },
+        };
     }
 
     async #finalizeChildEntries(rows: FSEntryRow[]): Promise<FSEntry[]> {
@@ -3556,7 +3642,7 @@ export class FSEntryStore extends PuterStore {
             sortBy?: DescendantSortField | null;
             sortOrder?: 'asc' | 'desc' | null;
         },
-    ): Promise<{ entries: FSEntry[]; cursor?: string }> {
+    ): Promise<FSEntryPage> {
         const normalizedPrefix = this.#normalizePath(pathPrefix);
         if (normalizedPrefix === '/') {
             throw new HttpError(400, 'Refusing to list descendants of root', {
@@ -3648,19 +3734,12 @@ export class FSEntryStore extends PuterStore {
             params,
         )) as unknown as FSEntryRow[];
 
-        const page = keysetPage(
-            rows,
-            limit,
-            this.config.jwt_secret_v2,
-            (last) => ({
-                v: sortValue(last, sortBy, 'path'),
-                ...(tiebreak ? { id: Number(last.id) } : {}),
-                s: sortBy,
-                o: sortOrder,
-            }),
-        );
-        const entries = await this.#finalizeChildEntries(page.rows);
-        return { entries, ...(page.cursor ? { cursor: page.cursor } : {}) };
+        return this.#entryPage(rows, limit, (last) => ({
+            v: sortValue(last, sortBy, 'path'),
+            ...(tiebreak ? { id: Number(last.id) } : {}),
+            s: sortBy,
+            o: sortOrder,
+        }));
     }
 
     async countDescendantsToDepth(
@@ -3718,6 +3797,48 @@ export class FSEntryStore extends PuterStore {
             size: Number(rows[0]?.total ?? 0),
             entries: Number(rows[0]?.entries ?? 0),
         };
+    }
+
+    // What the earlier versions of the files at and under a path take up.
+    async getSubtreeEarlierBytes(
+        userId: number,
+        pathPrefix: string,
+    ): Promise<number> {
+        const prefix = this.#normalizePath(pathPrefix);
+        const [patterns] = await this.#subtreePatterns(
+            prefix,
+            `${escapeLike(prefix)}/%`,
+        );
+        const rows = (await this.clients.db.read(
+            `SELECT COALESCE(SUM(v.size), 0) AS total FROM fsentries
+             JOIN file_versions v ON v.fsentry_id = fsentries.id
+               AND v.owner_id = fsentries.user_id
+             WHERE fsentries.user_id = ? AND v.is_earlier = ${this.clients.db.booleanLiteral(true)}
+               AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
+            [userId, prefix, ...patterns],
+        )) as unknown as { total: number | string }[];
+        return Number(rows[0]?.total ?? 0);
+    }
+
+    // After everything at and under a path became `ownerId`'s: so did what the
+    // earlier versions take up.
+    async reassignEarlierBytes(
+        ownerId: number,
+        pathPrefix: string,
+    ): Promise<void> {
+        const prefix = this.#normalizePath(pathPrefix);
+        const batches = await this.#subtreePatterns(
+            prefix,
+            `${escapeLike(prefix)}/%`,
+            { primary: true },
+        );
+        for (const patterns of batches) {
+            await this.clients.db.write(
+                `UPDATE file_versions SET owner_id = ? WHERE fsentry_id IN (
+                 SELECT id FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)}))`,
+                [ownerId, ownerId, prefix, ...patterns],
+            );
+        }
     }
 
     // Simple case-insensitive substring search on name, scoped to one user.
@@ -3882,6 +4003,58 @@ export class FSEntryStore extends PuterStore {
             await this.#writeEntryToCache(updated);
         }
         return true;
+    }
+
+    /**
+     * Makes a file's row describe other bytes, without a thumbnail, while it
+     * still says what `row` does. Null, and nothing written, once it doesn't.
+     */
+    async replaceContentIfUnchanged(
+        row: FSEntry,
+        content: { size: number; metadata: string | null },
+    ): Promise<FSEntry | null> {
+        const now = Math.floor(Date.now() / 1000);
+        const expected = Object.entries({
+            // Cached by path below, so not for one renamed since.
+            path: row.path,
+            size: row.size,
+            metadata: row.metadata,
+            modified: row.modified,
+            accessed: row.accessed,
+        });
+        const written = await this.clients.db.write(
+            'UPDATE fsentries SET size = ?, metadata = ?, thumbnail = NULL, ' +
+                'modified = ?, accessed = ? WHERE uuid = ? AND ' +
+                expected
+                    .map(([column, value]) =>
+                        value === null ? `${column} IS NULL` : `${column} = ?`,
+                    )
+                    .join(' AND '),
+            [
+                content.size,
+                content.metadata,
+                now,
+                now,
+                row.uuid,
+                ...expected.flatMap(([, value]) =>
+                    value === null ? [] : [value],
+                ),
+            ],
+        );
+        if (written.affectedRows < 1) return null;
+        const updated: FSEntry = {
+            ...row,
+            ...content,
+            thumbnail: null,
+            modified: now,
+            accessed: now,
+        };
+        await this.#invalidateEntryCache(updated);
+        await this.#writeEntryToCache(updated);
+        this.#discardReplacedThumbnails([
+            { existingEntry: row, updatedEntry: updated },
+        ]);
+        return updated;
     }
 
     // Authoritative root lookup. A user's home directory is the row with
@@ -4585,11 +4758,32 @@ export class FSEntryStore extends PuterStore {
 
     /** Bytes held, with no allowance or quota-bonus reckoning attached. */
     async getHeldBytes(userId: number): Promise<number> {
-        const rows = (await this.clients.db.read(
-            `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ? AND ${NOT_PURGED_SQL}`,
-            [userId, NOT_PURGED_PARAM],
-        )) as { totalUsage: number }[];
-        return Number(rows[0]?.totalUsage ?? 0);
+        const [rows, earlier] = await Promise.all([
+            this.clients.db.read(
+                `SELECT COALESCE(SUM(size), 0) AS ${this.clients.db.quoteIdentifier('totalUsage')} FROM fsentries WHERE user_id = ? AND ${NOT_PURGED_SQL}`,
+                [userId, NOT_PURGED_PARAM],
+            ) as Promise<{ totalUsage: number }[]>,
+            this.#earlierVersionBytes([userId]),
+        ]);
+        return Number(rows[0]?.totalUsage ?? 0) + (earlier.get(userId) ?? 0);
+    }
+
+    /**
+     * What earlier versions of the accounts' files take up. Only accounts with
+     * versions on are in the result, the others aren't charged for any.
+     */
+    async #earlierVersionBytes(
+        userIds: number[],
+        { primary = false }: { primary?: boolean } = {},
+    ): Promise<Map<number, number>> {
+        const charged = userIds.filter(
+            (id) => fileLibraryFor(this.config, id).versions,
+        );
+        if (charged.length === 0) return new Map();
+        const bytes = await this.stores.fileVersion.getEarlierBytes(charged, {
+            primary,
+        });
+        return new Map(charged.map((id) => [id, bytes.get(id) ?? 0]));
     }
 
     /**
@@ -4639,6 +4833,9 @@ export class FSEntryStore extends PuterStore {
                 out.set(Number(row.user_id), Number(row.totalUsage ?? 0));
             }
         }
+        for (const [id, bytes] of await this.#earlierVersionBytes(unique)) {
+            out.set(id, (out.get(id) ?? 0) + bytes);
+        }
         return out;
     }
 
@@ -4646,11 +4843,13 @@ export class FSEntryStore extends PuterStore {
      * `consistentRead` reads both queries from the primary instead of a replica
      * — used for the exact re-check when a replica-backed read would reject a
      * write, so `curr` and `max` come from the same, uncontestable snapshot.
+     * `versions` is the part of `curr` earlier versions of files take up, for
+     * an account with versions on.
      */
     async getUserStorageAllowance(
         userId: number,
         opts: { consistentRead?: boolean } = {},
-    ): Promise<{ curr: number; max: number }> {
+    ): Promise<{ curr: number; max: number; versions?: number }> {
         const read = opts.consistentRead
             ? this.clients.db.pread.bind(this.clients.db)
             : this.clients.db.read.bind(this.clients.db);
@@ -4662,13 +4861,15 @@ export class FSEntryStore extends PuterStore {
             force: opts.consistentRead,
         });
         const bonusPromise = this.#storageQuotaBonus(userId, userPromise);
-        const [usageRows, user] = await Promise.all([
+        const [usageRows, user, earlier] = await Promise.all([
             usageRowsPromise,
             userPromise,
+            this.#earlierVersionBytes([userId], {
+                primary: opts.consistentRead,
+            }),
         ]);
-        const usageRow = usageRows[0];
-
-        const curr = Number(usageRow?.totalUsage ?? 0);
+        const versions = earlier.get(userId);
+        const curr = Number(usageRows[0]?.totalUsage ?? 0) + (versions ?? 0);
         let max = Number(
             user?.free_storage ?? this.config.storage_capacity ?? 0,
         );
@@ -4694,7 +4895,7 @@ export class FSEntryStore extends PuterStore {
             }
         }
 
-        return { curr, max };
+        return { curr, max, ...(versions !== undefined ? { versions } : {}) };
     }
 
     /**

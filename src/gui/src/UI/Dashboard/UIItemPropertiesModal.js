@@ -25,6 +25,11 @@ import { formatRelativeTime } from '../../i18n/formatTime.js';
 import { owner_of_path } from '../../helpers/pathOwner.js';
 import { avatarHue, avatarInitial } from '../../helpers/shareAvatar.js';
 import { avatarUserAttr, paintAvatars } from '../../helpers/profilePictures.js';
+import { canWrite } from './library/access.js';
+import { createDetailsTab } from './library/detailsTab.js';
+import { showChangedFile } from './library/fileChanged.js';
+import { libraryEnabled, loadPreview } from './library/libraryClient.js';
+import { createVersionsTab } from './library/versionsTab.js';
 
 const { html_encode } = window;
 
@@ -41,11 +46,12 @@ const closeIcon = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" s
  * @param {jQuery} $list - The <dl> the row is appended to
  * @param {string} labelHtml - Field label (already safe/encoded)
  * @param {string} valueHtml - Pre-encoded HTML for the value cell
+ * @param {string} [row] - Names the row, to find it again
  */
-function addRow ($list, labelHtml, valueHtml) {
+function addRow ($list, labelHtml, valueHtml, row = '') {
     if ( valueHtml === undefined || valueHtml === null || valueHtml === '' ) return;
     $list.append(`
-        <div class="item-props-row">
+        <div class="item-props-row" data-row="${row}">
             <dt class="item-props-label">${labelHtml}</dt>
             <dd class="item-props-value">${valueHtml}</dd>
         </div>
@@ -73,13 +79,19 @@ const person_html = (username) => '<span class="item-props-person">'
  * @param {string} opts.name - Display name of the item
  * @param {string} opts.path - Full path of the item
  * @param {string} [opts.uid] - UID of the item; looked up from the path when omitted
+ * @param {'general'|'details'|'versions'} [opts.tab] - Tab to open on
  * @param {jQuery} [opts.$container] - Element to append the overlay to (defaults to <body>)
+ * @param {() => void} [opts.onDetailsChanged] - After one of the item's details was saved
  * @returns {{ close: () => void }}
  */
-export default function UIItemPropertiesModal ({ name, path: item_path, uid, $container }) {
+export default function UIItemPropertiesModal ({ name, path: item_path, uid, tab: initial_tab, $container, onDetailsChanged }) {
     const $root = $container && $container.length ? $container : $('body');
     const el_previous_focus = document.activeElement;
     const keydown_ns = `keydown.item-props-${++modal_seq}`;
+    const has_details = libraryEnabled('metadata');
+    const has_file_versions = libraryEnabled('versions');
+    let details_tab = null;
+    let versions_tab = null;
 
     const $overlay = $(`
         <div class="item-props-overlay">
@@ -96,12 +108,14 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, $co
                 </div>
                 <div class="item-props-tabs" role="tablist">
                     <button class="item-props-tab item-props-tab-active" role="tab" aria-selected="true" data-tab="general">${i18n('general')}</button>
+                    ${has_details ? `<button class="item-props-tab item-props-tab-details" role="tab" aria-selected="false" data-tab="details">${i18n('library_details')}</button>` : ''}
                     <button class="item-props-tab item-props-tab-versions" role="tab" aria-selected="false" data-tab="versions">${i18n('versions')}</button>
                 </div>
                 <div class="item-props-body enable-user-select">
                     <div class="item-props-panel item-props-panel-active" role="tabpanel" data-tab="general">
                         <dl class="item-props-list" aria-busy="true"><div class="item-props-empty">${i18n('loading')}</div></dl>
                     </div>
+                    ${has_details ? `<div class="item-props-panel" role="tabpanel" data-tab="details"><div class="item-props-empty">${i18n('loading')}</div></div>` : ''}
                     <div class="item-props-panel" role="tabpanel" data-tab="versions">
                         <div class="item-props-versions"></div>
                     </div>
@@ -124,6 +138,8 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, $co
     const close = () => {
         if ( closed ) return;
         closed = true;
+        details_tab?.destroy();
+        versions_tab?.destroy();
         $overlay.removeClass('item-props-show');
         $(document).off(keydown_ns);
         setTimeout(() => $overlay.remove(), 200);
@@ -150,7 +166,7 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, $co
     // Keep Tab cycling inside the dialog while it's up.
     $overlay.on('keydown', function (e) {
         if ( e.key !== 'Tab' ) return;
-        const focusables = $overlay.find('button, a[href]').filter(':visible:not(:disabled)');
+        const focusables = $overlay.find('button, a[href], input, select, textarea').filter(':visible:not(:disabled)');
         if ( ! focusables.length ) return;
         const first = focusables.get(0);
         const last = focusables.get(focusables.length - 1);
@@ -174,10 +190,85 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, $co
         });
         $overlay.find('.item-props-panel').removeClass('item-props-panel-active');
         $overlay.find(`.item-props-panel[data-tab="${tab}"]`).addClass('item-props-panel-active');
+        if ( tab === 'details' ) details_tab?.show();
+        if ( tab === 'versions' ) versions_tab?.show();
     };
     $overlay.on('click', '.item-props-tab', function () {
         show_tab($(this).attr('data-tab'));
     });
+    if ( initial_tab ) show_tab(initial_tab);
+
+    /** The header and General follow a restore of another version. */
+    const show_restored = async (fsentry, { size, modified }) => {
+        const value_of = (row) => $list.find(`[data-row="${row}"] .item-props-value`);
+        value_of('size').text(window.byte_format(size));
+        value_of('modified').text(formatRelativeTime(modified * 1000, Date.now(), window.locale));
+        const $icon = $overlay.find('.item-props-title-icon');
+        if ( ! fsentry.type?.startsWith('image/') || ! $icon.length ) return;
+        try {
+            const blob = await loadPreview(item_uid);
+            if ( closed ) return;
+            const url = URL.createObjectURL(blob);
+            const image = new Image();
+            image.alt = '';
+            image.onload = image.onerror = () => URL.revokeObjectURL(url);
+            image.src = url;
+            $icon.empty().append(image);
+        } catch {
+            const icon = await item_icon({ ...fsentry, thumbnail: null });
+            $icon.html(`<img src="${html_encode(icon.image)}" alt="">`);
+        }
+    };
+
+    const show_late_error = message => UIDashboardDialog({ message: html_encode(message), tone: 'error', $container: $root });
+
+    const add_library_tabs = (fsentry) => {
+        const file_path = fsentry.path ?? item_path;
+        const file = { uid: item_uid, path: file_path, name: fsentry.name, type: fsentry.type, isDir: fsentry.is_dir };
+        // A shared file looked up by uid comes back with a path outside its shared folder.
+        const can_write = canWrite(item_path);
+        const panel_of = (tab) => $overlay.find(`.item-props-panel[data-tab="${tab}"]`)[0];
+        // Picked while the file was still being looked up, a tab fills now.
+        const fill = (tab, panel) => {
+            if ( panel.classList.contains('item-props-panel-active') ) tab.show();
+        };
+        const create_details = () => {
+            details_tab?.destroy();
+            details_tab = createDetailsTab({
+                panel: panel_of('details'),
+                file: { ...file, path: item_path },
+                canWrite: can_write,
+                onChanged: onDetailsChanged,
+                onLateError: show_late_error,
+            });
+            fill(details_tab, panel_of('details'));
+        };
+        if ( has_details ) create_details();
+        if ( ! has_file_versions || fsentry.is_dir ) return;
+        // Earlier versions are for those who can change the file.
+        can_write.then((writable) => {
+            if ( closed ) return;
+            if ( ! writable ) {
+                if ( $overlay.find('.item-props-tab-versions').hasClass('item-props-tab-active') ) show_tab('general');
+                $overlay.find('.item-props-tab-versions').remove();
+                return;
+            }
+            versions_tab = createVersionsTab({
+                panel: $versions[0],
+                file,
+                person: username => $(person_html(username))[0],
+                $container: $root,
+                onLateError: show_late_error,
+                onRestored: (entry) => {
+                    showChangedFile(entry);
+                    if ( ! closed ) show_restored(fsentry, entry);
+                    // The preview and the values read from the photo were the other version's.
+                    if ( has_details && ! closed ) create_details();
+                },
+            });
+            fill(versions_tab, panel_of('versions'));
+        });
+    };
 
     const $list = $overlay.find('.item-props-list');
     const $versions = $overlay.find('.item-props-versions');
@@ -208,11 +299,12 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, $co
             } catch { /* icon is best-effort */ }
 
             // Directories have no version history — drop the tab entirely,
-            // leaving General showing even if Versions was picked meanwhile.
+            // leaving General showing if Versions was picked meanwhile.
             if ( fsentry.is_dir ) {
-                $overlay.find('.item-props-tab-versions').remove();
-                show_tab('general');
+                const $dropped = $overlay.find('.item-props-tab-versions').remove();
+                if ( $dropped.hasClass('item-props-tab-active') ) show_tab('general');
             }
+            if ( has_details || has_file_versions ) add_library_tabs(fsentry);
 
             $list.empty().attr('aria-busy', 'false');
             addRow($list, i18n('name'), html_encode(fsentry.name));
@@ -244,9 +336,9 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, $co
             addRow($list, i18n('type'),
                 fsentry.is_dir ? i18n('directory') : (fsentry.type ? html_encode(fsentry.type) : '-'));
             addRow($list, i18n('size'),
-                (fsentry.size === null || fsentry.size === undefined) ? '-' : html_encode(window.byte_format(fsentry.size)));
+                (fsentry.size === null || fsentry.size === undefined) ? '-' : html_encode(window.byte_format(fsentry.size)), 'size');
             addRow($list, i18n('modified'),
-                fsentry.modified === 0 ? '-' : html_encode(formatRelativeTime(fsentry.modified * 1000, Date.now(), window.locale)));
+                fsentry.modified === 0 ? '-' : html_encode(formatRelativeTime(fsentry.modified * 1000, Date.now(), window.locale)), 'modified');
             addRow($list, i18n('created'),
                 fsentry.created === 0 ? '-' : html_encode(formatRelativeTime(fsentry.created * 1000, Date.now(), window.locale)));
 
@@ -269,7 +361,7 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, $co
             }
 
             // Versions
-            if ( ! fsentry.is_dir ) {
+            if ( ! fsentry.is_dir && ! has_file_versions ) {
                 if ( fsentry.versions && fsentry.versions.length > 0 ) {
                     fsentry.versions.slice().reverse().forEach(version => {
                         $versions.append(`
@@ -341,6 +433,7 @@ export default function UIItemPropertiesModal ({ name, path: item_path, uid, $co
             const failed = `<div class="item-props-empty">${i18n('error_unknown_cause')}</div>`;
             $list.attr('aria-busy', 'false').html(failed);
             $versions.html(failed);
+            $overlay.find('.item-props-panel[data-tab="details"]').html(failed);
         },
     })
         // The error callback renders the failure; the promise rejects with it too.

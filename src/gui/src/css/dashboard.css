@@ -3658,6 +3658,7 @@ input.share-modal-recipient:focus {
 select.share-modal-mode,
 select.share-modal-link-access,
 select.share-modal-link-mode,
+select.library-link-expiry-choice,
 select.share-modal-row-mode {
     -webkit-appearance: none;
     appearance: none;
@@ -3689,6 +3690,7 @@ select.share-modal-mode {
 select.share-modal-mode:focus,
 select.share-modal-link-access:focus,
 select.share-modal-link-mode:focus,
+select.library-link-expiry-choice:focus,
 select.share-modal-row-mode:focus {
     padding: 8px 26px 8px 10px;
     border: 1px solid var(--select-color);
@@ -3697,6 +3699,7 @@ select.share-modal-row-mode:focus {
 select.share-modal-mode:disabled,
 select.share-modal-link-access:disabled,
 select.share-modal-link-mode:disabled,
+select.library-link-expiry-choice:disabled,
 select.share-modal-row-mode:disabled {
     opacity: 0.55;
     cursor: default;
@@ -3709,6 +3712,7 @@ select.share-modal-row-mode:disabled {
 .device-phone select.share-modal-mode,
 .device-phone select.share-modal-link-access,
 .device-phone select.share-modal-link-mode,
+.device-phone select.library-link-expiry-choice,
 .device-phone select.share-modal-row-mode {
     font-size: 16px;
 }
@@ -3781,6 +3785,7 @@ select.share-modal-link-access {
     font-size: 13.5px;
     font-weight: 600;
     field-sizing: content;
+    text-overflow: ellipsis;
 }
 select.share-modal-link-access:focus {
     padding: 3px 24px 3px 8px;
@@ -3986,6 +3991,7 @@ select.share-modal-link-access:focus {
     color: var(--dashboard-text-secondary);
 }
 select.share-modal-link-mode,
+select.library-link-expiry-choice,
 select.share-modal-row-mode {
     flex-shrink: 0;
     max-width: 50%;
@@ -4016,6 +4022,7 @@ select.share-modal-row-mode option.share-modal-option-danger {
     }
 }
 select.share-modal-link-mode:focus,
+select.library-link-expiry-choice:focus,
 select.share-modal-row-mode:focus {
     padding: 5px 24px 5px 8px;
     border: 1px solid var(--select-color);
@@ -4165,6 +4172,7 @@ select.share-modal-row-mode:focus {
     select.share-modal-mode,
     select.share-modal-link-access,
     select.share-modal-link-mode,
+    select.library-link-expiry-choice,
     select.share-modal-row-mode {
         background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
     }

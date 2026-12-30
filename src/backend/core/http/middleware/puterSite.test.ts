@@ -683,11 +683,8 @@ describe('createPuterSiteMiddleware — file serving', () => {
             vi.fn(),
         );
 
-        // Range request → 206 even if the underlying mock S3 returns the
-        // full payload (Content-Range header may not appear in the in-
-        // memory mock, but the status code transition is what we care
-        // about here).
         expect(out.statusCode).toBe(206);
+        expect(out.headers['Content-Range']).toBe('bytes 0-3/10');
         expect(out.headers['Accept-Ranges']).toBe('bytes');
     });
 
@@ -2293,7 +2290,11 @@ describe('createPuterSiteMiddleware — private app sign-in token', () => {
 
     it('ignores a header token minted for another app', async () => {
         const other = await server.stores.app.create(
-            { name: `${sub}-other`, title: 'other', index_url: 'http://other.test/' },
+            {
+                name: `${sub}-other`,
+                title: 'other',
+                index_url: 'http://other.test/',
+            },
             { ownerUserId: owner.id },
         );
         const wrongToken = await server.services.auth.getUserAppToken(
@@ -2987,9 +2988,8 @@ describe('public hosted assets requested with the launch token in the Referer', 
         token: string,
         site: { sub: string; host: string; appUid: string },
     ) => {
-        const actor = (await server.services.auth.authenticateFromToken(
-            token,
-        ))!;
+        const actor =
+            (await server.services.auth.authenticateFromToken(token))!;
         return server.services.auth.createHostedAssetToken('public', {
             appUid: site.appUid,
             userUid: actor.user.uuid,

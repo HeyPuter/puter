@@ -2971,8 +2971,8 @@ describe('FSService signed (direct-to-S3) writes', () => {
         // The object actually landed (11 bytes) but the confirming HEAD is
         // about to fail transiently — the declared 5 must survive, not 11.
         await fetch(response.url!, { method: 'PUT', body: 'hello world' });
-        const headObjectSize = vi
-            .spyOn(server.stores.s3Object, 'headObjectSize')
+        const headObject = vi
+            .spyOn(server.stores.s3Object, 'headObject')
             .mockRejectedValueOnce(
                 Object.assign(new Error('service unavailable'), {
                     name: 'Unknown',
@@ -2988,7 +2988,7 @@ describe('FSService signed (direct-to-S3) writes', () => {
         });
         expect(completed.fsEntry.size).toBe(5);
 
-        headObjectSize.mockRestore();
+        headObject.mockRestore();
         consoleWarn.mockRestore();
     });
 
@@ -3514,10 +3514,18 @@ describe('FSService signed (direct-to-S3) writes', () => {
             await fetch(started!.url!, { method: 'PUT', body: 'NEW' });
             expect(await liveSize(existing)).toBe(11);
 
+            const copy = vi.spyOn(
+                server.stores.s3Object,
+                'copyObjectOfAnySize',
+            );
             await fs.batchCompleteUrlWrite(user.userId, [
                 { uploadId: started!.sessionId },
             ]);
             expect(await liveSize(existing)).toBe(3);
+            expect(
+                copy.mock.calls.map(([, , , how]) => how?.partsAtOnce),
+            ).toEqual([undefined]);
+            copy.mockRestore();
         });
 
         it('records the size of bytes promoted onto a file that moved during the promote', async () => {

@@ -42,6 +42,17 @@ describe('applyInlineContentSecurity', () => {
         'application/xml',
         'text/xml',
         'TEXT/HTML',
+        ' text/html',
+        'text/xsl',
+        'application/atom+xml',
+        'image/x+xml; charset=utf-8',
+        'multipart/x-mixed-replace; boundary=a',
+        // More than one type, or not a type at all.
+        'image/png, text/html',
+        'text/plain; charset=utf-8, text/html',
+        'text/html image/png',
+        'text/html(png)',
+        '*/*',
     ])('sandboxes active-document type %s', (ct) => {
         const { res, headers } = makeRes();
         expect(applyInlineContentSecurity(res, ct)).toBe(true);
@@ -59,6 +70,9 @@ describe('applyInlineContentSecurity', () => {
         'application/octet-stream',
         'application/pdf',
         'text/plain',
+        'text/plain; charset=utf-8',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/json',
     ])('leaves inert type %s untouched', (ct) => {
         const { res, headers } = makeRes();
         expect(applyInlineContentSecurity(res, ct)).toBe(false);

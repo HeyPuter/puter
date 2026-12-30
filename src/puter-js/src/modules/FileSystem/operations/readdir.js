@@ -43,6 +43,7 @@ const requestOnce = function (options, pageParams) {
     if ( options.sortOrder !== undefined ) body.sortOrder = options.sortOrder;
     if ( options.recursive !== undefined ) body.recursive = options.recursive;
     if ( options.depth !== undefined ) body.depth = options.depth;
+    if ( options.customMetadata ) body.customMetadata = true;
     if ( pageParams ) {
         body.cursor = pageParams.cursor ?? null;
         if ( pageParams.includeTotal !== undefined ) {
@@ -66,6 +67,8 @@ const requestOnce = function (options, pageParams) {
         body,
         transform: (result) => {
             const normalized = normalizeEntries(result);
+            // Entries carrying metadata must not be served to plain reads.
+            if ( options.customMetadata ) return normalized;
             // set each individual item's cache
             const entries = Array.isArray(normalized) ? normalized : (normalized?.items ?? []);
             for ( const item of entries ) {
@@ -105,7 +108,7 @@ const readdirPaged = async function (options) {
     // pages and limit/offset-truncated results never are. Recursive
     // listings are never cached (they'd collide with the direct listing).
     let cacheKey;
-    if ( options.path && unbound && ! options.recursive ) {
+    if ( options.path && unbound && ! options.recursive && ! options.customMetadata ) {
         cacheKey = puter.fsCacheKey('readdir', options.path);
     }
 
@@ -134,10 +137,15 @@ const readdirPaged = async function (options) {
         sortOrder: options.sortOrder,
         recursive: options.recursive,
         depth: options.depth,
+        customMetadata: options.customMetadata,
     });
 
     const requestPromise = dedupe(deduplicationKey, async () => {
         if ( ! unbound ) {
+            // The server refuses this only for accounts that have metadata.
+            if ( options.customMetadata && ! paginated && ! options.recursive ) {
+                throw { message: '`customMetadata` needs a paged listing: pass `cursor`, null for the first page', code: 'bad_request' };
+            }
             // Single request: legacy limit/offset form, or one page of the
             // envelope when the caller passed cursor/includeTotal.
             const pageParams = paginated

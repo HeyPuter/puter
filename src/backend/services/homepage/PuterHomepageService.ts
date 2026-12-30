@@ -24,6 +24,7 @@ import { gzipSync } from 'node:zlib';
 import type { Request, Response } from 'express';
 import type { EventMetadata } from '../../clients/event/types.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
+import { fileLibraryFor } from '../../util/fileLibrary.js';
 import { PuterService } from '../types.js';
 import { notificationsFoldInEnabled } from '../notification/notificationSocket.js';
 import type { Actor } from '../../core/actor';
@@ -283,16 +284,16 @@ export class PuterHomepageService extends PuterService {
 <body>
     <main id="${rootId}"${rootClass ? ` class="${rootClass}"` : ''}></main>
     <script type="application/json" id="${rootId}-config">${configJson}</script>
-    <script defer src="${encode(this.#embedScript(script))}"></script>
+    <script defer src="${encode(this.embedScript(script))}"></script>
 </body>
 </html>`;
     }
 
     /**
-     * Embed scripts are built beside the GUI bundle, so they are served from
-     * wherever `gui_bundle` is (a CDN in production), with the same query.
+     * Scripts of the standalone pages are built beside the GUI bundle, so they
+     * are served from wherever `gui_bundle` is, with the same query.
      */
-    #embedScript(name: string): string {
+    embedScript(name: string): string {
         const base = 'http://relative.invalid';
         const bundle = new URL(
             this.config.gui_bundle ?? '/dist/bundle.min.js',
@@ -470,6 +471,7 @@ export class PuterHomepageService extends PuterService {
             ),
             // Deployment-wide switch, or per user via the domain allowlist.
             teams_ui: await this.#teamsUiFor(actor),
+            file_library: fileLibraryFor(this.config, actor?.user.id),
             domain: this.config.domain,
             env,
             api_base_url: this.config.api_base_url,

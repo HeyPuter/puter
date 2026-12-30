@@ -133,8 +133,31 @@ export const FS_READDIR_LIMIT: RouteRateLimit[] = [
 export const FS_SEARCH_LIMIT = userWindow('fs:search', 60, 30, 10);
 export const FS_SEARCH_CONCURRENT = userConcurrent('fs:search', 5, 2, 2);
 
+/**
+ * A search with filters or a folder. It reads an index and runs as someone
+ * types, so it is charged here instead of `FS_SEARCH_LIMIT`.
+ */
+export const FS_SEARCH_REQUEST_LIMIT = userWindow(
+    'fs:search-request',
+    300,
+    150,
+    60,
+);
+/** Searches that count, together or apart: that reads every match, not a page. */
+export const FS_SEARCH_COUNT_LIMIT = userWindow('fs:search-count', 120, 60, 30);
+/** Apart from `FS_SEARCH_CONCURRENT`, so that slow counts never hold up results. */
+export const FS_SEARCH_COUNT_CONCURRENT = userConcurrent(
+    'fs:search-count',
+    5,
+    2,
+    2,
+);
+
 /** Aggregation over the whole tree; the GUI needs it rarely. */
 export const FS_DF_LIMIT = userWindow('fs:df', 60, 30, 15);
+
+/** A listing of the object store, which is slower and priced like a write. */
+export const FS_VERSIONS_LIMIT = userWindow('fs:versions', 300, 120, 60);
 
 // -- Content transfer ------------------------------------------------
 
@@ -191,6 +214,14 @@ export const FS_MUTATE_LIMIT: RouteRateLimit[] = [
     userWindow('fs:mutate', 1200, 900, 600),
     userWindow('fs:mutate-sustained', 6000, 3000, 1800, 60 * 60_000),
 ];
+
+/** One call writes and reindexes hundreds of items. */
+export const FS_METADATA_SET_CONCURRENT = userConcurrent(
+    'fs:metadata-set',
+    8,
+    4,
+    2,
+);
 
 /** Mints a URL that outlives the request, so worth its own budget. */
 export const FS_SIGN_LIMIT = userWindow('fs:sign', 300, 150, 60);

@@ -513,6 +513,14 @@ export const UNPUBLISHED_INTERNAL_EVENTS = [
         reason: 'Same unresolved link-versus-target question as a shortcut.',
     },
     {
+        event: 'fs.purge.files',
+        reason: 'Asks extensions to drop what they derived from files of an account being deleted; nobody is left to subscribe.',
+    },
+    {
+        event: 'fs.metadata.updated',
+        reason: 'The file itself is unchanged, and no subject names its metadata yet.',
+    },
+    {
         event: 'fs.read.file',
         reason: 'A read changes nothing, and who reads a file is not for its other readers to know.',
     },

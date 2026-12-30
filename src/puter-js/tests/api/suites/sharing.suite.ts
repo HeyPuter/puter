@@ -55,6 +55,38 @@ export default suite('sharing', {
         );
     },
 
+    'a link without an account is read only and opens with its token': async (t) => {
+        const path = scratch(t, 'public');
+        await t.puter.fs.write(path, 'for the public');
+        const recipient = { anyone: true, requireAccount: false };
+
+        await t.assert.rejects(
+            () => t.puter.fs.share(path, recipient, 'write'),
+            'a no-account link cannot grant write',
+        );
+
+        const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+        const [link] = await t.puter.fs.share({ path, recipient, expiresAt });
+        t.assert.equal(link?.requireAccount, false);
+        t.assert.equal(link?.expiresAt, expiresAt.toISOString());
+        const [rotated] = await t.puter.fs.share({ path, recipient, rotate: true });
+        t.assert.ok(rotated?.url !== link?.url, 'rotating gives a new address');
+        t.assert.equal(rotated?.expiresAt, link?.expiresAt);
+        const token = rotated!.url!.split('/s/')[1];
+
+        const open = await fetch(`${t.env.apiOrigin}/share/public/${token}`, {
+            headers: { Origin: t.env.apiOrigin },
+        });
+        t.assert.equal(open.status, 200);
+        t.assert.equal((await open.json()).name, path.split('/').pop());
+
+        await t.puter.fs.unshare(path, { anyone: true });
+        const closed = await fetch(`${t.env.apiOrigin}/share/public/${token}`, {
+            headers: { Origin: t.env.apiOrigin },
+        });
+        t.assert.equal(closed.status, 404);
+    },
+
     'anyone with the link opens an item to another signed-in account': async (t) => {
         const path = scratch(t, 'anyone');
         await t.puter.fs.write(path, 'for anyone');

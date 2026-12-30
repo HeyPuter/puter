@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import type { PreviewServiceContract } from '../core/previews.js';
 import type { ScheduleServiceContract } from '../core/schedules.js';
 import type { TeamServiceContract } from '../core/teams.js';
 
@@ -41,6 +42,8 @@ export interface IExtensionServiceInstances {
     team?: TeamServiceContract;
     /** Schedules ship separately; without them their routes answer 503. */
     schedules?: ScheduleServiceContract;
+    /** Image previews ship as an extension; without it there are none. */
+    previews?: PreviewServiceContract;
     [key: string]: unknown;
 }
 

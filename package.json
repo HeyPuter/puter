@@ -78,6 +78,7 @@
     "libphonenumber-js": "1.13.19",
     "miniflare": "^4.20260617.1",
     "open": "^10.1.0",
+    "saxes": "6.0.0",
     "sharp": "^0.35.5"
   },
   "engines": {
