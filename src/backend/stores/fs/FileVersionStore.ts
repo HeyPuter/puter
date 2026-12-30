@@ -267,24 +267,29 @@ export class FileVersionStore extends PuterStore {
         }
     }
 
-    /** Author ids by version id; a version without a known author is absent. */
-    async getAuthors(
+    /**
+     * Which of `versionIds` are recorded for the file, each with its author's
+     * id, or null where that isn't known.
+     */
+    async getRecorded(
         entryId: number,
         versionIds: string[],
         { primary = false }: { primary?: boolean } = {},
-    ): Promise<Map<string, number>> {
+    ): Promise<Map<string, number | null>> {
         if (versionIds.length === 0) return new Map();
         const { db } = this.clients;
         const query =
             'SELECT `version_id`, `user_id` FROM `file_versions` ' +
-            'WHERE `fsentry_id` = ? AND `user_id` IS NOT NULL ' +
-            `AND \`version_id\` IN (${placeholders(versionIds)})`;
+            `WHERE \`fsentry_id\` = ? AND \`version_id\` IN (${placeholders(versionIds)})`;
         const params = [entryId, ...versionIds];
         const rows = primary
             ? await db.pread(query, params)
             : await db.read(query, params);
         return new Map(
-            rows.map((row) => [String(row.version_id), Number(row.user_id)]),
+            rows.map((row) => [
+                String(row.version_id),
+                row.user_id === null ? null : Number(row.user_id),
+            ]),
         );
     }
 }

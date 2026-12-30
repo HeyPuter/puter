@@ -318,8 +318,7 @@ describe('VersionHistoryService', () => {
             await server.stores.user.updateMetadata(user.id, {
                 versionsKept: 1,
             });
-            // Not shown either, until they are gone.
-            expect(await listed(entry)).toEqual(['5', '4']);
+            expect(await listed(entry)).toEqual(['5']);
             await write(user, '6');
             await expectStored(entry, ['6', '5']);
         });
