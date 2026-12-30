@@ -6,6 +6,8 @@ platforms: [websites, apps, nodejs, workers]
 
 This method counts what a [`search()`](/FS/search/) finds, both in total and by field value. Use it to show a total and filters next to the results, or to suggest field names and values while someone types.
 
+> **Availability.** This method is on for some accounts only. Where it's off, it rejects with `not_enabled`.
+
 It takes the same `query`, `path` and `where` as `search()` and follows the same access rules. An app has to pass `path`.
 
 ## Syntax
@@ -57,7 +59,7 @@ A rejection carries `{ message, code }`.
 
 | `code` | Meaning |
 | --- | --- |
-| `not_enabled` | The server has file search turned off. |
+| `not_enabled` | File search is off for your account or for the owner of the folder in `path`. |
 | `bad_request` | An option isn't valid, there's no `query`, `path`, `where` or prefix, or an app left out `path`. |
 | `dest_is_not_a_directory` | `path` is a file. |
 | `subject_does_not_exist` | No such folder, or you can't see it. |
