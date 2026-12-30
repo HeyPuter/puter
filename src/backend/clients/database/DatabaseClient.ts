@@ -85,7 +85,7 @@ export interface BatchWriteOptions {
 export interface ReadOptions {
     /**
      * Called as the query goes to the database, which can be a while after the
-     * call. MySQL only.
+     * call, and again for each retry. MySQL only.
      */
     onSent?: () => void;
 }

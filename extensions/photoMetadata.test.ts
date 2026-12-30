@@ -581,6 +581,11 @@ describe('the scan task', () => {
         await fileMetadata.queueScan(home!);
         await backgroundTasks.sweep(FILE_METADATA_SCAN_TASK);
         expect(isFree()).toEqual([true, false]);
+
+        // One that the library is found to lack.
+        await fileMetadata.scanUnread([{ ...entry, contentKey: null }]);
+        await backgroundTasks.sweep(FILE_METADATA_SCAN_TASK);
+        expect(isFree()).toEqual([true, false, true]);
     });
 
     it('takes a single file as its root', async () => {

@@ -72,7 +72,6 @@ export class MetadataController extends PuterController {
     })
     async setMetadata(req: Request, res: Response) {
         this.#assertEnabled(req);
-        await this.#assertCredits(req);
         const body = bodyRecord(req);
         const changes = parseMetadataChanges(body.changes);
         const refs = itemRefs(body);
@@ -90,8 +89,12 @@ export class MetadataController extends PuterController {
                 }
             },
         );
+        const entries = resolved.filter(
+            (item): item is FSEntry => !isError(item),
+        );
+        if (entries.length > 0) await this.#assertCredits(req);
         const results = await this.services.fileMetadata.set(
-            resolved.filter((item): item is FSEntry => !isError(item)),
+            entries,
             changes,
             this.#actor(req).user.id ?? null,
         );
@@ -115,15 +118,15 @@ export class MetadataController extends PuterController {
     })
     async scan(req: Request, res: Response) {
         this.#assertEnabled(req);
-        await this.#assertCredits(req);
         const folder = await this.#folderFor(req, bodyRecord(req), 'write');
+        await this.#assertCredits(req);
         await this.services.fileMetadata.queueScan(folder);
         res.json({ queued: true });
     }
 
     // -- Helpers ----------------------------------------------------------
 
-    /** `requireCredits`, once the account is known to have the feature. */
+    /** `requireCredits`, once the owner is known to have the feature too. */
     #assertCredits(req: Request): Promise<void> {
         return assertActorCanUseStorage(
             this.services.metering,

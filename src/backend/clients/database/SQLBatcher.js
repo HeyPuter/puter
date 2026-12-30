@@ -166,7 +166,7 @@ export class SQLBatcher {
         return Date.now() - this.#lastFailureAt < this.cooldownMs;
     }
 
-    /** `onSent` is called once a connection is there to send it on. */
+    /** `onSent` is called each time a connection is there to send it on. */
     async query(sql, values, onSent) {
         if (this.#isBreakerOpen()) {
             enqueueRejectedCounter.add(1, this.#metricAttrs);
@@ -454,6 +454,7 @@ export class SQLBatcher {
                 } catch (error) {
                     return { ok: false, error };
                 }
+                b.onSent?.();
             }
             let error;
             try {

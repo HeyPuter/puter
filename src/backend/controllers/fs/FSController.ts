@@ -1633,6 +1633,7 @@ export class FSController extends PuterController {
         assertFileLibraryEnabled(this.config, 'metadata', actor.user.id);
         const body = asRecord(req.body);
         const request = parseFileSearchRequest(body);
+        const folder = await this.#searchFolder(actor, request);
         if (!isNameSearchRequest(body)) await this.#assertCredits(req);
         if (request.includeTotal)
             await this.#chargeRateLimit(req, FS_SEARCH_COUNT_LIMIT);
@@ -1640,7 +1641,7 @@ export class FSController extends PuterController {
         const found = await this.services.fileSearchQuery.search(
             actor,
             request,
-            await this.#searchFolder(actor, request),
+            folder,
         );
         const items = await this.#toReaddirEntries(actor, found.entries);
         const { metadata } = found;
@@ -1703,13 +1704,13 @@ export class FSController extends PuterController {
         const actor = this.#requireActor(req);
         assertFileLibraryEnabled(this.config, 'metadata', actor.user.id);
         const request = parseFileSearchCountsRequest(asRecord(req.body));
-        await this.#assertCredits(req);
         const folder = await this.#searchFolder(actor, request);
         if (!folder && actor.effectiveApp) {
             throw new HttpError(400, 'An app has to name a folder in `path`', {
                 legacyCode: 'bad_request',
             });
         }
+        await this.#assertCredits(req);
         const { total, fields, indexing, sharesOmitted } =
             await this.services.fileSearchQuery.counts(actor, request, folder);
         const counts: ClientSearchCounts = {

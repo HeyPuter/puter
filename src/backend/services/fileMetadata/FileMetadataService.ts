@@ -517,7 +517,7 @@ export class FileMetadataService extends PuterService {
 
     /**
      * Queue reading those of `files` whose bytes aren't the ones their embedded
-     * metadata came from, where this process can.
+     * metadata came from, where this process can. Free, like `scanHome`.
      */
     async scanUnread(files: ScannableFile[]): Promise<void> {
         const { backgroundTasks } = this.services;
@@ -527,7 +527,10 @@ export class FileMetadataService extends PuterService {
             UNREAD_CONCURRENCY,
             async (file) => {
                 if (!(await this.isUnread(file))) return;
-                const payload: FileMetadataScanPayload = { rootUid: file.uuid };
+                const payload: FileMetadataScanPayload = {
+                    rootUid: file.uuid,
+                    isFree: true,
+                };
                 await backgroundTasks.invoke(
                     FILE_METADATA_SCAN_TASK,
                     file.uuid,

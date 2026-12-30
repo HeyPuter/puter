@@ -352,7 +352,7 @@ describe('what metadata and searches cost', () => {
         const where = { path: `${user.home}/Documents`, text: 'before' };
         for (const [route, body] of [
             ['/fs/metadata/set', { uids: [file.uuid], changes: { note: 'x' } }],
-            ['/fs/metadata/scan', { uid: file.uuid }],
+            ['/fs/metadata/scan', { path: `${user.home}/Documents` }],
             ['/fs/search', where],
             ['/fs/search/counts', where],
         ] as const) {
@@ -368,6 +368,45 @@ describe('what metadata and searches cost', () => {
         expect(
             await post(user, '/fs/search', { query: 'a.txt', cursor: null }),
         ).toMatchObject({ status: 200, json: { items: [{ name: 'a.txt' }] } });
+    });
+
+    it('says they are off for the owner before it asks for credit', async () => {
+        const user = await makeUser();
+        const owner = await makeUser();
+        const file = await write(owner, 'a.txt');
+        expect(
+            await post(owner, '/share', {
+                recipients: [user.home.slice(1)],
+                items: [{ path: `${owner.home}/Documents` }],
+                mode: 'write',
+            }),
+        ).toMatchObject({ json: { status: 'success' } });
+        await spendEverything(user);
+        const { fileLibrary } = config;
+        config.fileLibrary = { ...fileLibrary, userIds: [user.id] };
+        try {
+            const path = `${owner.home}/Documents`;
+            for (const [route, body] of [
+                ['/fs/search', { path, where: { n: 1 } }],
+                ['/fs/search/counts', { path }],
+                ['/fs/metadata/scan', { path }],
+            ] as const) {
+                expect(await post(user, route, body), route).toMatchObject({
+                    json: { code: 'not_enabled' },
+                });
+            }
+            expect(
+                await post(user, '/fs/metadata/set', {
+                    uids: [file.uuid],
+                    changes: { n: 1 },
+                }),
+            ).toMatchObject({
+                status: 200,
+                json: { items: [{ error: { code: 'not_enabled' } }] },
+            });
+        } finally {
+            config.fileLibrary = fileLibrary;
+        }
     });
 
     it('says the features are off before it asks for credit, and buys none', async () => {
