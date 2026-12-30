@@ -44,7 +44,7 @@
     "handlebars": "^4.7.10",
     "helmet": "^7.2.0",
     "hi-base32": "^0.5.1",
-    "html-entities": "^2.3.3",
+    "html-entities": "^2.6.2",
     "ioredis": "^5.10.1",
     "ioredis-mock": "^8.13.1",
     "jsonwebtoken": "^9.0.3",
