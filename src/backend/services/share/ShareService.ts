@@ -33,7 +33,10 @@ import {
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
-import { fileLibraryFor } from '../../util/fileLibrary.js';
+import {
+    assertFileLibraryEnabled,
+    fileLibraryFor,
+} from '../../util/fileLibrary.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { isTrashedPath } from '../../util/hostedAppBacking.js';
 import { newLinkNonce } from '../../util/publicLinkToken.js';
@@ -88,8 +91,20 @@ import {
     noAccountFields,
     parseNoAccountRequest,
     requiresAccount,
+    type LinkInput,
     type NoAccountRequest,
 } from './noAccountLink.js';
+import {
+    assertNoUploadOptions,
+    isUploadLink,
+    MAX_UPLOAD_LINKS,
+    parseUploadLinkRequest,
+    uploadLinkFields,
+    uploadLinkDefaults,
+    type UploadLinkFields,
+    type UploadLinkInput,
+    type UploadLinkPause,
+} from './uploadLink.js';
 import {
     BLOCK_ALL_SHARES_KEY,
     blocksAllShares,
@@ -148,7 +163,10 @@ interface OutboundShareRow extends Omit<ShareIndexRow, 'holder_user_id'> {
     holder_user_id: number | null;
     /** Set instead of `holder_user_id` when the holder is a team. */
     holder_group_id?: number | null;
-    /** 1 on a link share, which has no holder of any kind; NULL otherwise. */
+    /**
+     * 1 on a link share, which has no holder of any kind, 2 on a link that
+     * takes files; NULL otherwise.
+     */
     anyone?: number | null;
     /** Set on a link that needs no account; see `noAccountLink.ts`. */
     link_nonce?: string | null;
@@ -157,9 +175,11 @@ interface OutboundShareRow extends Omit<ShareIndexRow, 'holder_user_id'> {
     recipient_email?: string;
 }
 
-export interface ShareInput extends ShareTarget {
+export interface ShareInput
+    extends ShareTarget, Omit<UploadLinkInput, keyof LinkInput> {
     recipient: ShareRecipient;
-    mode: AclMode;
+    /** `upload` for a link that takes files and shows none. */
+    mode: AclMode | 'upload';
     /**
      * For a link that needs no account: when it stops working, as an ISO date
      * or epoch ms. Null for never; left out, an existing link keeps its own.
@@ -270,6 +290,8 @@ export interface ResolvedShare {
     expiresAt?: string | null;
     /** The link's address. Set with `requireAccount`, for the owner alone. */
     url?: string;
+    /** Set on a link that takes files, and only there. */
+    uploads?: UploadLinkFields;
 }
 
 const SHAREABLE_MODES: ReadonlySet<string> = new Set([
@@ -1144,8 +1166,12 @@ export class ShareService extends PuterService {
      */
     async share(actor: Actor, input: ShareInput): Promise<ResolvedShare> {
         const issuerId = this.#requireUserId(actor);
+        if (input.mode === 'upload') {
+            return this.#shareForUploads(actor, issuerId, input);
+        }
         const mode = this.#requireMode(input.mode);
         const noAccount = parseNoAccountRequest(this.config, issuerId, input);
+        assertNoUploadOptions(this.config, issuerId, input);
 
         // Authorization before recipient resolution: a caller who cannot
         // manage the entry must learn nothing from this endpoint — including
@@ -1566,10 +1592,13 @@ export class ShareService extends PuterService {
      * their node; anyone else may only clear the ones they issued. An app
      * credential is narrower than the user behind it: only the shares that app
      * issued, whatever authority its user has over the rest.
+     *
+     * `mode` picks one of an item's links: `upload` for the one that takes
+     * files, any other for the one that opens it. Left out, both go.
      */
     async unshare(
         actor: Actor,
-        input: ShareTarget & { recipient: ShareRecipient },
+        input: ShareTarget & { recipient: ShareRecipient; mode?: unknown },
     ): Promise<{ revoked: number }> {
         const issuerId = this.#requireUserId(actor);
         const actingApp = this.#actingAppUid(actor);
@@ -1580,6 +1609,19 @@ export class ShareService extends PuterService {
         ]);
 
         if (resolved.kind === 'anyone') {
+            // Where no link takes files, `upload` is refused below and any other
+            // mode is ignored.
+            const { uploadLinks } = fileLibraryFor(this.config, entry.userId);
+            const mode = uploadLinks ? input.mode : undefined;
+            if (
+                mode !== undefined &&
+                mode !== 'upload' &&
+                !ANYONE_MODES.has(String(mode))
+            ) {
+                throw new HttpError(400, `unknown link mode: ${mode}`, {
+                    legacyCode: 'invalid_mode',
+                });
+            }
             // Either kind goes unless one was named; read beside the check so
             // the event can say which it was.
             const [link] = await Promise.all([
@@ -1590,10 +1632,35 @@ export class ShareService extends PuterService {
                 this.#assertCanManage(actor, entry),
             ]);
             this.#assertOwnsLinkShare(actor, entry, issuerId);
-            return this.#withdrawLink(entry, issuerId, {
-                requireAccount,
-                noAccount: requireAccount === false || isNoAccountLink(link),
-            });
+            if (input.mode === 'upload') {
+                assertFileLibraryEnabled(
+                    this.config,
+                    'uploadLinks',
+                    entry.userId,
+                );
+            }
+            const withdrawn = await Promise.all([
+                mode === 'upload'
+                    ? { revoked: 0 }
+                    : this.#withdrawLink(entry, issuerId, {
+                          requireAccount,
+                          noAccount:
+                              requireAccount === false || isNoAccountLink(link),
+                      }),
+                // Never one that needs an account. One made while links took
+                // files stays for when they do again.
+                !uploadLinks ||
+                requireAccount === true ||
+                (mode ?? 'upload') !== 'upload'
+                    ? { revoked: 0 }
+                    : this.#withdrawUploadLink(entry, issuerId),
+            ]);
+            return {
+                revoked: withdrawn.reduce(
+                    (sum, { revoked }) => sum + revoked,
+                    0,
+                ),
+            };
         }
         // Nothing was granted, so there is only the invitation to take back.
         if (resolved.kind === 'pending') {
@@ -1725,6 +1792,22 @@ export class ShareService extends PuterService {
                 ...(noAccount ? { requireAccount: false as const } : {}),
             },
             mode,
+        });
+        return { revoked: 1 };
+    }
+
+    async #withdrawUploadLink(
+        entry: FSEntry,
+        userId: number,
+    ): Promise<{ revoked: number }> {
+        if (!(await this.stores.share.deleteUploadLink(entry.id, entry.uuid))) {
+            return { revoked: 0 };
+        }
+        this.#announceWithdrawn({
+            entry,
+            actorUserId: userId,
+            recipient: { kind: 'anyone', requireAccount: false },
+            mode: 'upload',
         });
         return { revoked: 1 };
     }
@@ -2448,6 +2531,14 @@ export class ShareService extends PuterService {
         const linkCoveredLookup = rows.some((row) => row.anyone)
             ? awaitLater(this.#linkSharingCovered(actor))
             : null;
+        const pausedLookup = awaitLater(
+            this.services.uploadLink.pausedBecause(
+                rows.filter(isUploadLink).flatMap((row) => {
+                    const node = nodeById.get(Number(row.fsentry_id));
+                    return node?.userId === userId ? [node] : [];
+                }),
+            ),
+        );
         // Three bounds. A claimed row needs the grant *this issuer* made to
         // still be there — on the pair alone, a grant withdrawn outside
         // `unshare` stays listed while anyone else grants the same holder the
@@ -2474,6 +2565,7 @@ export class ShareService extends PuterService {
                 this.#liveGroupGrants(rows, nodeById),
             ]);
         const linkCovered = linkCoveredLookup ? await linkCoveredLookup : true;
+        const paused = await pausedLookup;
 
         const items: ResolvedShare[] = [];
         for (const row of rows) {
@@ -2514,6 +2606,7 @@ export class ShareService extends PuterService {
                 this.#resolvedShareRow(row, entry, users, {
                     entryMeta: true,
                     linkUrl: this.#maySeeLinkUrl(actor, entry),
+                    pausedBecause: paused.get(entry.uuid),
                     ...(team
                         ? {
                               holderTeam: {
@@ -2638,6 +2731,9 @@ export class ShareService extends PuterService {
         if (row.anyone) {
             await this.#assertCanManage(actor, entry);
             this.#assertOwnsLinkShare(actor, entry, userId);
+            if (row.mode === 'upload') {
+                return this.#withdrawUploadLink(entry, userId);
+            }
             return this.#withdrawLink(entry, userId, {
                 mode: row.mode as string,
                 noAccount: isNoAccountLink(row),
@@ -2855,11 +2951,17 @@ export class ShareService extends PuterService {
         const nodeOrder = [entry.id, ...viaById.keys()];
         // Ancestors too: a team, or anyone with the link, can reach this
         // through a folder above it.
-        const [reaching, groupList, anyoneList] = await Promise.all([
+        const [reaching, groupList, linkList, uploadLink] = await Promise.all([
             this.stores.share.listReaching([...viaById.keys()]),
             this.stores.share.listGroupOnFsentries(nodeOrder),
             this.stores.share.listAnyoneOnFsentries(nodeOrder, entry.userId),
+            // Of this folder alone: what it takes lands here, not below.
+            this.#uploadLinkOn(entry),
         ]);
+        const anyoneList: OutboundShareRow[] = [
+            ...linkList,
+            ...(uploadLink ? [uploadLink] : []),
+        ];
 
         const inherited: Array<{ row: ShareIndexRow; via: string }> =
             issuedHere(reaching).map((row: ShareIndexRow) => ({
@@ -2973,6 +3075,9 @@ export class ShareService extends PuterService {
                 });
             });
 
+        const paused = await this.services.uploadLink.pausedBecause(
+            anyoneRows.some(isUploadLink) ? [entry] : [],
+        );
         // The link share itself: a row on this node, or inherited from a
         // folder above, published against the queried node like the rest.
         const anyone: ResolvedShare[] = anyoneRows.map((row) =>
@@ -2982,6 +3087,7 @@ export class ShareService extends PuterService {
                     actor,
                     nodeById.get(Number(row.fsentry_id)),
                 ),
+                pausedBecause: paused.get(entry.uuid),
                 via:
                     Number(row.fsentry_id) === entry.id
                         ? null
@@ -3540,6 +3646,108 @@ export class ShareService extends PuterService {
         }
     }
 
+    /**
+     * A link through which people without an account add files to a folder. Its
+     * row grants nothing: `UploadLinkService` takes the files. A folder has
+     * one, beside any link that opens it.
+     */
+    async #shareForUploads(
+        actor: Actor,
+        issuerId: number,
+        input: ShareInput,
+    ): Promise<ResolvedShare> {
+        const request = parseUploadLinkRequest(this.config, issuerId, input);
+        const entry = await this.#resolveEntry(input, actor);
+        await this.#assertCanManage(actor, entry, 'write');
+        this.#assertOwnsLinkShare(actor, entry, issuerId);
+        await assertTeamSharing(actor, { kind: 'link' }, this.stores);
+        await assertActorHasSubscription(
+            this.services.metering,
+            actor,
+            true,
+            this.config,
+            { events: this.clients.event, surface: 'share.anyone' },
+        );
+        await this.services.uploadLink.assertMayTakeFiles(entry);
+
+        const prior = await this.stores.share.getUploadLinkOn(entry.id);
+        // One that has ended is replaced, with nothing kept.
+        const existing = prior && !linkExpired(prior) ? prior : null;
+        if (
+            !existing &&
+            (await this.stores.share.countUploadLinks(issuerId)) >=
+                MAX_UPLOAD_LINKS
+        ) {
+            throw new HttpError(
+                409,
+                `You can have ${MAX_UPLOAD_LINKS} links that take files at a time`,
+                { legacyCode: 'too_many_upload_links' },
+            );
+        }
+        const rotated = Boolean(existing && request.rotate);
+        const nonce = newLinkNonce();
+        const releaseQuota = existing
+            ? await this.#reserveRemodeQuota(issuerId)
+            : await this.#reserveDailyQuota(issuerId);
+        try {
+            const begun = rotated
+                ? await this.services.uploadLink.openUploads(existing!.id)
+                : [];
+            const row = await this.stores.share.saveUploadLink({
+                issuerUserId: issuerId,
+                fsentryId: entry.id,
+                nonce,
+                rotate: request.rotate,
+                changes: request.changes,
+                defaults: uploadLinkDefaults(),
+            });
+            // It changed owner since `entry` was read.
+            if (!row) throw notOwnersLink();
+            // Nobody can finish them at the old address. Not waited for.
+            void this.services.uploadLink.endUploads(begun);
+            this.#ownerShared(entry.userId);
+            const isNew = !existing && row.link_nonce === nonce;
+            const expiresAt = row.expires_at;
+            this.#announceGranted(
+                {
+                    entry,
+                    issuerUserId: issuerId,
+                    recipient: { kind: 'anyone', requireAccount: false },
+                    mode: 'upload',
+                    isNew,
+                    expiresAt,
+                    ...(rotated ? { rotated: true as const } : {}),
+                },
+                rotated || expiresAt !== existing?.expires_at ? null : 'upload',
+            );
+            return {
+                ...this.#resolve(row, entry, actor, { username: null }),
+                anyone: true,
+                ...uploadLinkFields(
+                    this.config,
+                    row,
+                    this.#maySeeLinkUrl(actor, entry),
+                ),
+                isNew,
+            };
+        } catch (err) {
+            await releaseQuota?.();
+            throw err;
+        }
+    }
+
+    /** The working link that takes files for this folder, if any. */
+    async #uploadLinkOn(entry: FSEntry): Promise<OutboundShareRow | null> {
+        if (
+            !entry.isDir ||
+            !fileLibraryFor(this.config, entry.userId).uploadLinks
+        ) {
+            return null;
+        }
+        const row = await this.stores.share.getUploadLinkOn(entry.id);
+        return row && !linkExpired(row) ? row : null;
+    }
+
     #hasPublicLinks(ownerId: number): boolean {
         return fileLibraryFor(this.config, ownerId).publicLinks;
     }
@@ -3918,6 +4126,7 @@ export class ShareService extends PuterService {
             };
             /** Includes a no-account link's address; see `#maySeeLinkUrl`. */
             linkUrl?: boolean;
+            pausedBecause?: UploadLinkPause;
             via?: string | null;
             path?: string;
         } = {},
@@ -3932,11 +4141,18 @@ export class ShareService extends PuterService {
             ...(anyone
                 ? {
                       anyone: true as const,
-                      ...noAccountFields(
-                          this.config,
-                          row,
-                          opts.linkUrl === true,
-                      ),
+                      ...(isUploadLink(row)
+                          ? uploadLinkFields(
+                                this.config,
+                                row,
+                                opts.linkUrl === true,
+                                opts.pausedBecause,
+                            )
+                          : noAccountFields(
+                                this.config,
+                                row,
+                                opts.linkUrl === true,
+                            )),
                   }
                 : {}),
             ...(opts.entryMeta

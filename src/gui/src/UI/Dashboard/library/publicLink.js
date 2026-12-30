@@ -20,7 +20,7 @@
 import { el, onSettled, t, uniqueId } from './dom.js';
 import { formatDay } from './fields.js';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
 /** Links last a year at most; short of it, so the end of the last day still fits. */
 const LONGEST_DAYS = 364;
 
@@ -30,13 +30,14 @@ export const DEFAULT_LINK_DAYS = 30;
 /** @returns {string} The moment `days` from now, as the API takes it */
 export const inDays = (days) => new Date(Date.now() + days * DAY_MS).toISOString();
 
-const dayOf = (date) => {
+/** @returns {string} The `YYYY-MM-DD` day of a date here */
+export const dayOf = (date) => {
     const two = number => String(number).padStart(2, '0');
     return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 };
 
 /** @returns {string} The end of a `YYYY-MM-DD` day here, as the API takes it */
-const endOfDay = (day) => {
+export const endOfDay = (day) => {
     const [year, month, date] = day.split('-').map(Number);
     return new Date(year, month - 1, date, 23, 59, 59).toISOString();
 };

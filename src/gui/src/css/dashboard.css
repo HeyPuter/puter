@@ -3657,6 +3657,7 @@ input.share-modal-recipient:focus {
 }
 select.share-modal-mode,
 select.share-modal-link-access,
+select.library-upload-link-access,
 select.share-modal-link-mode,
 select.library-link-expiry-choice,
 select.share-modal-row-mode {
@@ -3689,6 +3690,7 @@ select.share-modal-mode {
 }
 select.share-modal-mode:focus,
 select.share-modal-link-access:focus,
+select.library-upload-link-access:focus,
 select.share-modal-link-mode:focus,
 select.library-link-expiry-choice:focus,
 select.share-modal-row-mode:focus {
@@ -3698,6 +3700,7 @@ select.share-modal-row-mode:focus {
 }
 select.share-modal-mode:disabled,
 select.share-modal-link-access:disabled,
+select.library-upload-link-access:disabled,
 select.share-modal-link-mode:disabled,
 select.library-link-expiry-choice:disabled,
 select.share-modal-row-mode:disabled {
@@ -3711,6 +3714,7 @@ select.share-modal-row-mode:disabled {
 .device-phone input.share-modal-recipient:focus,
 .device-phone select.share-modal-mode,
 .device-phone select.share-modal-link-access,
+.device-phone select.library-upload-link-access,
 .device-phone select.share-modal-link-mode,
 .device-phone select.library-link-expiry-choice,
 .device-phone select.share-modal-row-mode {
@@ -3775,7 +3779,8 @@ select.share-modal-row-mode:disabled {
 
 /* Reads as the row's title; the padding lets the hover fill reach past the
    text while the text itself lines up with the note below. */
-select.share-modal-link-access {
+select.share-modal-link-access,
+select.library-upload-link-access {
     max-width: calc(100% + 8px);
     margin-left: -8px;
     padding: 3px 24px 3px 8px;
@@ -3787,11 +3792,13 @@ select.share-modal-link-access {
     field-sizing: content;
     text-overflow: ellipsis;
 }
-select.share-modal-link-access:focus {
+select.share-modal-link-access:focus,
+select.library-upload-link-access:focus {
     padding: 3px 24px 3px 8px;
 }
 @media (hover: hover) {
-    select.share-modal-link-access:hover:not(:disabled) {
+    select.share-modal-link-access:hover:not(:disabled),
+    select.library-upload-link-access:hover:not(:disabled) {
         background-color: var(--dashboard-hover);
     }
 }
@@ -4133,7 +4140,9 @@ select.share-modal-row-mode:focus {
     select.share-modal-mode,
     select.share-modal-mode:focus,
     select.share-modal-link-access,
-    select.share-modal-link-access:focus {
+    select.library-upload-link-access,
+    select.share-modal-link-access:focus,
+    select.library-upload-link-access:focus {
         min-height: 44px;
     }
     select.share-modal-link-mode,
@@ -4171,6 +4180,7 @@ select.share-modal-row-mode:focus {
     /* Chevron: slate-400, lighter than the light theme's stroke */
     select.share-modal-mode,
     select.share-modal-link-access,
+    select.library-upload-link-access,
     select.share-modal-link-mode,
     select.library-link-expiry-choice,
     select.share-modal-row-mode {

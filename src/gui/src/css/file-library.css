@@ -943,7 +943,8 @@ input.library-input[aria-invalid='true'],
 }
 
 .library-dialog .dashboard-dialog-btn:disabled,
-.library-field-form .dashboard-dialog-btn:disabled {
+.library-field-form .dashboard-dialog-btn:disabled,
+.share-modal-done:disabled {
     opacity: 0.45;
     cursor: default;
     pointer-events: none;
@@ -1164,4 +1165,128 @@ input.library-input[aria-invalid='true'],
 
 .library-link-expiry .library-link-expiry-date {
     flex: 0 1 150px;
+}
+
+/* -- File library: links that add files -- */
+.library-upload-link[hidden],
+.library-upload-limits[hidden] {
+    display: none;
+}
+
+/* Under the row's text, beside its icon. */
+.library-upload-link-body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 4px;
+    padding-left: 42px;
+}
+
+.library-upload-link-body:empty {
+    display: none;
+}
+
+.library-upload-link-title {
+    margin: 0;
+    font-size: 13px;
+    color: var(--dashboard-text-primary);
+    text-shadow: none;
+    overflow-wrap: anywhere;
+}
+
+.library-upload-link-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.library-upload-link-confirm {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 0;
+}
+
+.library-upload-link .library-field-form {
+    margin-bottom: 4px;
+}
+
+.library-upload-link .library-draft-control {
+    align-items: center;
+}
+
+/* What is wrong says what the hint does. */
+.library-upload-link .dashboard-form-hint:empty,
+.library-upload-link .dashboard-form-field:has([aria-invalid='true']) .dashboard-form-hint {
+    display: none;
+}
+
+/* Its summary is read with it, so the whole of it opens and closes. */
+.library-upload-limits-toggle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.library-upload-limits-toggle .dashboard-form-label {
+    color: var(--select-text);
+    cursor: pointer;
+}
+
+.library-upload-limits-chevron {
+    align-self: center;
+    display: flex;
+    margin-inline-start: -4px;
+    color: var(--select-text);
+    transition: transform 0.15s;
+}
+
+.library-upload-limits-toggle[aria-expanded='true'] .library-upload-limits-chevron {
+    transform: rotate(180deg);
+}
+
+.library-upload-limits-toggle:focus-visible {
+    outline: none;
+    border-radius: 4px;
+    box-shadow: 0 0 0 3px var(--select-ring);
+}
+
+.library-upload-limits {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+select.library-input.library-upload-unit {
+    flex: 0 0 76px;
+    width: 76px;
+}
+
+.library-upload-submit {
+    border-color: var(--dashboard-button-primary);
+    background: var(--dashboard-button-primary);
+    color: #fff;
+}
+
+@media (hover: hover) {
+    .share-modal .library-upload-submit:hover:not(:disabled) {
+        border-color: var(--dashboard-button-primary-hover);
+        background: var(--dashboard-button-primary-hover);
+    }
+}
+
+/* The indent costs a phone too much of the form's width. */
+@media (max-width: 600px) {
+    .library-upload-link-body:has(.library-field-form) {
+        padding-left: 0;
+    }
 }

@@ -26,6 +26,7 @@ import type { EventMetadata } from '../../clients/event/types.js';
 import { BoundedTtlMap } from '../../util/boundedTtlMap.js';
 import { fileLibraryFor } from '../../util/fileLibrary.js';
 import { PuterService } from '../types.js';
+import { UPLOAD_LINK_LIMITS } from '../share/uploadLink.js';
 import { notificationsFoldInEnabled } from '../notification/notificationSocket.js';
 import type { Actor } from '../../core/actor';
 
@@ -460,6 +461,7 @@ export class PuterHomepageService extends PuterService {
         // Payload delivered to the client-side `gui(…)` boot function.
         // Order: extension-registered params → built-in config params →
         // per-request meta (so page-specific values win).
+        const fileLibrary = fileLibraryFor(this.config, actor?.user.id);
         const guiParams: Record<string, unknown> = {
             ...this.#guiParams,
             ...(this.config.gui_params ?? {}),
@@ -471,7 +473,10 @@ export class PuterHomepageService extends PuterService {
             ),
             // Deployment-wide switch, or per user via the domain allowlist.
             teams_ui: await this.#teamsUiFor(actor),
-            file_library: fileLibraryFor(this.config, actor?.user.id),
+            file_library: fileLibrary,
+            ...(fileLibrary.uploadLinks
+                ? { upload_link_limits: UPLOAD_LINK_LIMITS }
+                : {}),
             domain: this.config.domain,
             env,
             api_base_url: this.config.api_base_url,

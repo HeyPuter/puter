@@ -22,6 +22,7 @@ import mysql from 'mysql2/promise';
 import { v4 as uuidv4 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PuterServer } from '../../server.js';
+import { describeUploadLinkStore } from '../../testFixtures/uploadLinkStore.js';
 import { setupTestServer } from '../../testUtil.js';
 import type { UserRow } from '../user/UserStore.js';
 
@@ -77,7 +78,7 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
                     database,
                     migrationPaths: [migrationDir],
                 },
-                fileLibrary: { publicLinks: true },
+                fileLibrary: { publicLinks: true, uploadLinks: true },
             } as never);
             conn = await mysql.createConnection({ ...connection, database });
             [owner, newOwner] = [await makeUser(), await makeUser()];
@@ -198,5 +199,7 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
             );
             expect(rows).toEqual([]);
         });
+
+        describeUploadLinkStore(() => server);
     },
 );

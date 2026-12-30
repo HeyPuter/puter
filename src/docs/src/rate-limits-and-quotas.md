@@ -425,6 +425,12 @@ Per minute unless stated:
 | Expiry of a [link without an account](/FS/share/#links-that-work-without-an-account) | 366 days | Per link |
 | Opening a link without an account and listing its folders | 3,000/min | Per link, all visitors |
 | Previews and downloads through a link without an account | 6,000/min, 200 at once | Per link, all visitors |
+| [Links that take files](/FS/share/#links-that-take-files) | 20 | Per user, all apps |
+| Expiry of a link that takes files | 90 days (14 by default) | Per link |
+| Files a link takes | 10,000 (100 by default), up to 5 GiB each (1 GiB) and 100 GiB in all (10 GiB) | Per link |
+| Files being sent through a link | 100 | Per link, all visitors |
+| Starting to send files through a link | 600/min | Per link, all visitors |
+| Finishing files sent through a link, or giving them up | 1,200/min | Per link, all visitors |
 | Words that count in a [`search()`](/FS/search/) query | 20, in up to 1,000 characters | Per request |
 | [`search()`](/FS/search/) conditions | 20 keys, 100 values each and 200 in all, 2,000 characters per value | Per request |
 | File or folder name length | 767 characters | Per name |

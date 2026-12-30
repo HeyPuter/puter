@@ -257,6 +257,11 @@ export class VersionedS3 {
                     ),
                 };
             }
+            case 'AbortMultipartUploadCommand':
+                if (!this.#parts.delete(input.UploadId)) {
+                    throw s3Error('NoSuchUpload', 404, false);
+                }
+                return {};
             case 'HeadObjectCommand': {
                 const found = this.#find(key, input.VersionId, true);
                 return {

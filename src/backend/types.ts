@@ -677,6 +677,8 @@ export interface IFileLibraryConfig {
     versions?: boolean;
     /** Links that open a file without an account. */
     publicLinks?: boolean;
+    /** Links that add files to a folder without an account. */
+    uploadLinks?: boolean;
     /**
      * Ids of the accounts the parts above are on for; unset means every
      * account, and an empty list none. For someone else's file its owner has to

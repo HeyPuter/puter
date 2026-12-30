@@ -28,7 +28,7 @@ const ACTIVE_DOCUMENT_TYPE =
 const SINGLE_CONTENT_TYPE = /^([\w.+-]+\/[\w.+-]+)\s*(?:;[^,]*)?$/;
 
 /** Whether a browser could run what a response of this type holds. */
-const isActiveDocument = (contentType: string): boolean => {
+export const isActiveDocument = (contentType: string): boolean => {
     const type = SINGLE_CONTENT_TYPE.exec(contentType.trim())?.[1];
     return !type || ACTIVE_DOCUMENT_TYPE.test(type);
 };

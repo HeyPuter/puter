@@ -37,6 +37,7 @@ import { PuterAIController } from './puterai/PuterAIController.js';
 import { PublicLinkController } from './share/PublicLinkController.js';
 import { PublicLinkPageController } from './share/PublicLinkPageController.js';
 import { ShareController } from './share/ShareController.js';
+import { UploadLinkController } from './share/UploadLinkController.js';
 import { StaticAssetsController } from './static/StaticAssetsController.js';
 import { StaticPagesController } from './static/StaticPagesController.js';
 import { SystemController } from './system/SystemController.js';
@@ -67,6 +68,7 @@ export const puterControllers = {
     kvShare: KvShareController,
     share: ShareController,
     publicLink: PublicLinkController,
+    uploadLink: UploadLinkController,
     publicLinkPage: PublicLinkPageController,
     webdav: WebDAVController,
     oidc: OIDCController,

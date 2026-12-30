@@ -353,7 +353,10 @@
  * `write` also allows reading, and `manage` — the strongest — allows
  * everything `write` does plus re-sharing the item with other people.
  *
- * @typedef {'see' | 'list' | 'read' | 'write' | 'manage'} ShareMode
+ * `upload` is none of these. It is for a link to a directory with
+ * `requireAccount: false`, through which people add files and see nothing.
+ *
+ * @typedef {'see' | 'list' | 'read' | 'write' | 'manage' | 'upload'} ShareMode
  */
 
 /**
@@ -365,7 +368,7 @@
  * true }` is anyone with the link: every signed-in account that can name the
  * item, at `read` or `write`. Only the item's owner may set it, and only on a
  * paid plan; the link stops working while the owner has none. With
- * `requireAccount: false` it works without an account and is `read` only.
+ * `requireAccount: false` it works without an account, at `read` or `upload`.
  *
  * @typedef {string | { email?: string, username?: string, team?: string, teamHandle?: string, anyone?: true, requireAccount?: boolean }} ShareRecipient
  */
@@ -401,6 +404,14 @@
  * @property {string | null} [expiresAt] When a no-account link stops working, as an ISO 8601 date, or
  * `null` for never.
  * @property {string} [url] The address of a no-account link. Only the item's owner gets it.
+ * @property {string | null} [title] What an upload link shows as its title. This and the next five are
+ * only set on a link with `mode: 'upload'`.
+ * @property {number} [maxFileSize] Largest file an upload link takes, in bytes.
+ * @property {number} [maxFiles] How many files an upload link takes.
+ * @property {number} [maxTotalSize] How much an upload link takes in all, in bytes.
+ * @property {{ files: number, bytes: number }} [received] What an upload link has taken so far.
+ * @property {'publishedSite' | 'publicFolder' | 'sharedWithAnyone'} [pausedBecause] Why an upload
+ * link takes nothing for now. Its directory can be seen by people the owner didn't name.
  * @property {string | null} [inheritedFrom] Shared ancestor this access comes from, if any.
  * @property {string | null} [issuedByApp] UID of the app that asked for this
  * share, or `null` when a person made it directly.
@@ -430,6 +441,11 @@
  * expiry it has, and `null` removes it. Only for `requireAccount: false`.
  * @property {boolean} [rotate] Give a no-account link a new address, ending the old one. Only for
  * `requireAccount: false`.
+ * @property {string | null} [title] What an upload link shows as its title, up to 100 characters. This
+ * and the next three are only for `mode: 'upload'`. Left out, a link keeps what it has.
+ * @property {number} [maxFileSize] Largest file an upload link takes, in bytes.
+ * @property {number} [maxFiles] How many files an upload link takes.
+ * @property {number} [maxTotalSize] How much an upload link takes in all, in bytes.
  */
 
 /**
@@ -445,6 +461,9 @@
  * access from. Pass yourself to leave a share someone else granted you.
  * @property {ShareRecipient | ShareRecipient[]} [recipients] Alias for
  * `recipient`.
+ * @property {'read' | 'write' | 'upload'} [mode] Which link to end, with
+ * `{ anyone: true }`: `'upload'` for the one that adds files, any other for the
+ * one that opens the item. Left out, both end.
  */
 
 /**

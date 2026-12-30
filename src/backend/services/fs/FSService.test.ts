@@ -9370,6 +9370,30 @@ describe('FSService home-region placement', () => {
         expect(await readFrom(entry)).toBe('hello');
     });
 
+    it('names each bucket that signed uploads may go to once, less one it can’t work out for now', async () => {
+        const { s3Object } = regionServer.stores;
+        const known = s3Object.getUploadSource.bind(s3Object);
+        const paths = async () =>
+            (await regionFs.getUploadSources()).map(
+                (source) => new URL(source).pathname,
+            );
+        const lookup = vi
+            .spyOn(s3Object, 'getUploadSource')
+            .mockImplementation(async (bucket, region) => {
+                if (bucket === 'puter-far') throw new Error('no such endpoint');
+                return known(bucket, region);
+            });
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            expect(await paths()).toEqual(['/puter-local/']);
+            expect(logged).toHaveBeenCalledTimes(1);
+        } finally {
+            lookup.mockRestore();
+            logged.mockRestore();
+        }
+        expect(await paths()).toEqual(['/puter-local/', '/puter-far/']);
+    });
+
     it('falls back to this server’s bucket for a region it does not know', async () => {
         const user = await regionUser();
         // A node id this deployment's config says nothing about.

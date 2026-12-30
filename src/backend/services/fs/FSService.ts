@@ -39,7 +39,7 @@ import {
     viaWorkerOf,
 } from '../../core/actor.js';
 import { Context } from '../../core/context.js';
-import { HttpError } from '../../core/http/HttpError.js';
+import { HttpError, isHttpError } from '../../core/http/HttpError.js';
 import { asNumber } from '../../core/http/requestBody.js';
 import {
     AncestorChain,
@@ -49,6 +49,7 @@ import {
     hasNoBackingS3Object,
     PendingUploadCreateInput,
     PendingUploadSession,
+    type SessionUploadLink,
 } from '../../stores/fs/FSEntry.js';
 import type { FSEntryPage } from '../../stores/fs/FSEntryStore.js';
 import {
@@ -59,6 +60,7 @@ import {
     UploadBodyStalledError,
     isMissingObjectError,
     isRejectedPartsError,
+    isUnknownUploadError,
 } from '../../stores/fs/S3ObjectStore.js';
 import { toUploadReservationBytes } from '../../stores/fs/UploadReservationStore.js';
 import type {
@@ -196,7 +198,16 @@ const RESTORE_PARTS_AT_ONCE = 4;
 /** How long a restore may hold the room it needs. */
 const RESTORE_RESERVATION_SECONDS = 60 * 60;
 
-const RESERVED_METADATA_KEYS: readonly string[] = ['objectKey'];
+/**
+ * The metadata key that names the link a file arrived through. Apps name their
+ * own keys, so this one has a form they don't use.
+ */
+export const UPLOAD_LINK_METADATA_KEY = 'puter:uploadLink';
+
+const RESERVED_METADATA_KEYS: readonly string[] = [
+    'objectKey',
+    UPLOAD_LINK_METADATA_KEY,
+];
 
 /**
  * Trash bookkeeping: `original_path`/`original_name` steer where a later
@@ -456,6 +467,28 @@ function assertUploadId(uploadId: unknown): asserts uploadId is string {
     );
 }
 
+/**
+ * `session` as `userId` may use it: their own, and started through the link
+ * `linkUid`, or by an account when that is left out.
+ */
+const ownSession = (
+    session: PendingUploadSession | null | undefined,
+    userId: number,
+    linkUid: string | null = null,
+): PendingUploadSession => {
+    if (!session || (session.uploadLink?.uid ?? null) !== linkUid) {
+        throw new HttpError(404, 'Upload session was not found', {
+            legacyCode: 'not_found',
+        });
+    }
+    if (session.userId !== userId) {
+        throw new HttpError(403, 'Upload session access denied', {
+            legacyCode: 'forbidden',
+        });
+    }
+    return session;
+};
+
 /** A session refused for a missing object keeps giving that answer. */
 const assertSessionCompletable = (session: PendingUploadSession): void => {
     if (session.status === 'pending') return;
@@ -557,6 +590,24 @@ type DescribedRestore = {
     changed: boolean;
     versionId?: string;
 };
+/** Where an upload through a link ends up, and what its row says of it. */
+export interface LinkUploadPlacement {
+    /** As the caller read it before it claimed the upload for itself. */
+    session: PendingUploadSession;
+    /** Best first; the next one is for when a path is taken meanwhile. */
+    paths: string[];
+    metadata: Record<string, unknown>;
+}
+
+/** Where the multipart upload of a file that isn't in a folder yet is. */
+export interface StoredUpload {
+    bucket: string;
+    bucketRegion: string;
+    /** Also the uuid of the file, once it is one. */
+    objectKey: string;
+    multipartUploadId: string;
+}
+
 /** What a HEAD said about an upload. No size when it failed or gave none. */
 type LandedObject = Pick<ObjectHead, 'size' | 'versionId'>;
 type MovingUpload = UploadedEntry & { liveKey: string };
@@ -964,6 +1015,41 @@ export class FSService extends PuterService {
                 bucketRegion: this.#resolveBucketRegion(),
             }
         );
+    }
+
+    #uploadSources?: string[];
+
+    /**
+     * Every place signed uploads go to, as sources for a content policy. One
+     * that can't be worked out is left out, and tried again on the next call.
+     */
+    async getUploadSources(): Promise<string[]> {
+        if (this.#uploadSources) return this.#uploadSources;
+        const places = [undefined, ...Object.keys(this.config.servers ?? {})];
+        const settled = await Promise.allSettled(
+            places.map(async (region) => {
+                const { bucket, bucketRegion } = this.#resolvePlacement(region);
+                return this.stores.s3Object.getUploadSource(
+                    bucket,
+                    bucketRegion,
+                );
+            }),
+        );
+        const sources = new Set<string>();
+        let complete = true;
+        for (const [i, result] of settled.entries()) {
+            if (result.status === 'fulfilled') {
+                sources.add(result.value);
+                continue;
+            }
+            complete = false;
+            console.error(
+                `[fs] no upload address for ${places[i] ?? 'this server'}`,
+                result.reason,
+            );
+        }
+        if (complete) this.#uploadSources = [...sources];
+        return [...sources];
     }
 
     #normalizeWriteInput(
@@ -2790,19 +2876,23 @@ export class FSService extends PuterService {
         userId: number,
         signedWriteRequest: SignedWriteRequest,
         storageAllowanceMax?: number,
+        uploadLink?: SessionUploadLink,
     ): Promise<SignedWriteResponse> {
         const result = await this.startUrlWriteWithCreatedDirectories(
             userId,
             signedWriteRequest,
             storageAllowanceMax,
+            uploadLink,
         );
         return result.response;
     }
 
+    /** `uploadLink`: the upload is a visitor's, through that link alone. */
     async startUrlWriteWithCreatedDirectories(
         userId: number,
         signedWriteRequest: SignedWriteRequest,
         storageAllowanceMax?: number,
+        uploadLink?: SessionUploadLink,
     ): Promise<StartSignedWriteResult> {
         let normalizedInput = this.#normalizeWriteInput(
             userId,
@@ -2911,6 +3001,7 @@ export class FSService extends PuterService {
                         uploadMode,
                         expiresInSeconds,
                         multipartPartSize: normalizedInput.multipartPartSize,
+                        exactPartSize: Boolean(uploadLink),
                     },
                     normalizedInput.bucketRegion,
                 );
@@ -2943,6 +3034,7 @@ export class FSService extends PuterService {
                 expiresAt: signedUploadResult.expiresAt,
                 reservationOwnerId: reservation?.ownerId ?? null,
                 reservedBytes: reservation?.bytes ?? null,
+                uploadLink: uploadLink ?? null,
             };
 
             try {
@@ -3440,19 +3532,7 @@ export class FSService extends PuterService {
         for (const uploadId of uploadIds) assertUploadId(uploadId);
         const sessions =
             await this.stores.fsEntry.getPendingEntriesBySessionIds(uploadIds);
-        return sessions.map((session) => {
-            if (!session) {
-                throw new HttpError(404, 'Upload session was not found', {
-                    legacyCode: 'not_found',
-                });
-            }
-            if (session.userId !== userId) {
-                throw new HttpError(403, 'Upload session access denied', {
-                    legacyCode: 'forbidden',
-                });
-            }
-            return session;
-        });
+        return sessions.map((session) => ownSession(session, userId));
     }
 
     /** `preloadedSession`: the caller's read of `request.uploadId`, reused. */
@@ -3485,21 +3565,13 @@ export class FSService extends PuterService {
             });
         }
 
-        const session =
+        const session = ownSession(
             preloadedSession ??
-            (await this.stores.fsEntry.getPendingEntryBySessionId(
-                request.uploadId,
-            ));
-        if (!session) {
-            throw new HttpError(404, 'Upload session was not found', {
-                legacyCode: 'not_found',
-            });
-        }
-        if (session.userId !== userId) {
-            throw new HttpError(403, 'Upload session access denied', {
-                legacyCode: 'forbidden',
-            });
-        }
+                (await this.stores.fsEntry.getPendingEntryBySessionId(
+                    request.uploadId,
+                )),
+            userId,
+        );
         if (session.status !== 'pending') {
             throw new HttpError(
                 409,
@@ -4073,26 +4145,24 @@ export class FSService extends PuterService {
         };
     }
 
+    /** `fromLink` finishes an upload that was started through that link. */
     async completeUrlWrite(
         userId: number,
         completeWriteRequest: CompleteWriteRequest,
+        fromLink?: LinkUploadPlacement,
     ): Promise<CompleteWriteResponse> {
         assertUploadId(completeWriteRequest.uploadId);
         // Read here, not taken from the caller's access check: an abort or a
-        // second completion landing during that check must still get a 409.
-        const session = await this.stores.fsEntry.getPendingEntryBySessionId(
-            completeWriteRequest.uploadId,
-        );
-        if (!session) {
-            throw new HttpError(404, 'Upload session was not found', {
-                legacyCode: 'not_found',
-            });
-        }
-        if (session.userId !== userId) {
-            throw new HttpError(403, 'Upload session access denied', {
-                legacyCode: 'forbidden',
-            });
-        }
+        // second completion landing during that check must still get a 409. The
+        // claim on a link's upload keeps those out.
+        const session =
+            fromLink?.session ??
+            ownSession(
+                await this.stores.fsEntry.getPendingEntryBySessionId(
+                    completeWriteRequest.uploadId,
+                ),
+                userId,
+            );
         assertSessionCompletable(session);
         if (session.expiresAt < Date.now()) {
             await this.#refuseExpiredSessions([session]);
@@ -4134,6 +4204,16 @@ export class FSService extends PuterService {
                 this.#logUnreceivedUploads([session]);
                 throw uploadNotReceivedError();
             }
+            // The link counted the size the upload was started with.
+            if (
+                fromLink &&
+                uploaded.size !== null &&
+                uploaded.size !== session.size
+            ) {
+                throw new HttpError(409, 'Upload has a different size', {
+                    legacyCode: 'upload_failed',
+                });
+            }
             const versionId = await this.#promoteStagedOverwrite(
                 session,
                 uploaded.size ?? session.size,
@@ -4156,10 +4236,16 @@ export class FSService extends PuterService {
 
             let fsEntry: FSEntry;
             try {
-                fsEntry = await this.stores.fsEntry.completePendingEntry(
-                    session,
-                    createInput,
-                );
+                fsEntry = fromLink
+                    ? await this.#placeLinkUpload(
+                          session,
+                          createInput,
+                          fromLink,
+                      )
+                    : await this.stores.fsEntry.completePendingEntry(
+                          session,
+                          createInput,
+                      );
             } catch (error) {
                 await this.#recordMovedBytes(
                     this.#promotedOverwrites([
@@ -4206,6 +4292,77 @@ export class FSService extends PuterService {
         }
     }
 
+    /** Under the first of `paths` that nothing has taken by then. */
+    async #placeLinkUpload(
+        session: PendingUploadSession,
+        createInput: FSEntryCreateInput,
+        { paths, metadata }: LinkUploadPlacement,
+    ): Promise<FSEntry> {
+        let taken: unknown;
+        for (const path of paths) {
+            try {
+                return await this.stores.fsEntry.completePendingEntry(session, {
+                    ...createInput,
+                    path,
+                    metadata,
+                });
+            } catch (error) {
+                if (isHttpError(error) && error.legacyCode === 'conflict') {
+                    taken = error;
+                    continue;
+                }
+                // What failed may have come after the file's row.
+                const placed =
+                    await this.stores.fsEntry.getEntryByUuidFromPrimary(
+                        session.objectKey,
+                    );
+                if (placed) return placed;
+                throw error;
+            }
+        }
+        throw taken;
+    }
+
+    /**
+     * Deletes all that an upload left in storage, unless a file's row has it:
+     * returns that file then. Throws while some of it may still be there.
+     */
+    async dropUnusedUpload(upload: StoredUpload): Promise<FSEntry | null> {
+        const { bucket, bucketRegion, objectKey, multipartUploadId } = upload;
+        const { s3Object } = this.stores;
+        const placed =
+            await this.stores.fsEntry.getEntryByUuidFromPrimary(objectKey);
+        if (placed) return placed;
+        try {
+            await s3Object.abortMutipartUpload(
+                multipartUploadId,
+                bucketRegion,
+                bucket,
+                objectKey,
+            );
+        } catch (error) {
+            // Storage put it together already, or it was aborted before.
+            if (!isUnknownUploadError(error)) throw error;
+        }
+        try {
+            const { versionId } = await s3Object.headObject(
+                bucket,
+                objectKey,
+                bucketRegion,
+            );
+            // By its version, or a bucket that keeps versions keeps the bytes.
+            await s3Object.deleteObject(
+                bucket,
+                objectKey,
+                bucketRegion,
+                versionId,
+            );
+        } catch (error) {
+            if (!isMissingObjectError(error)) throw error;
+        }
+        return null;
+    }
+
     async batchCompleteUrlWrite(
         userId: number,
         completeWriteRequests: CompleteWriteRequest[],
@@ -4240,18 +4397,8 @@ export class FSService extends PuterService {
         const expiredSessions: PendingUploadSession[] = [];
 
         for (let index = 0; index < completeWriteRequests.length; index++) {
-            const request = completeWriteRequests[index];
-            const session = sessions[index];
-            if (!request || !session) {
-                throw new HttpError(404, 'Upload session was not found', {
-                    legacyCode: 'not_found',
-                });
-            }
-            if (session.userId !== userId) {
-                throw new HttpError(403, 'Upload session access denied', {
-                    legacyCode: 'forbidden',
-                });
-            }
+            const request = completeWriteRequests[index]!;
+            const session = ownSession(sessions[index], userId);
             assertSessionCompletable(session);
             if (session.expiresAt < Date.now()) {
                 expiredSessions.push(session);
@@ -4582,18 +4729,19 @@ export class FSService extends PuterService {
         });
     }
 
-    async abortUrlWrite(userId: number, uploadId: string): Promise<void> {
+    /** `linkUid` as in `ownSession`. */
+    async abortUrlWrite(
+        userId: number,
+        uploadId: string,
+        linkUid?: string,
+    ): Promise<void> {
         assertUploadId(uploadId);
-        const session =
+        const found =
             await this.stores.fsEntry.getPendingEntryBySessionId(uploadId);
-        if (!session) {
+        if (!found) {
             return;
         }
-        if (session.userId !== userId) {
-            throw new HttpError(403, 'Upload session access denied', {
-                legacyCode: 'forbidden',
-            });
-        }
+        const session = ownSession(found, userId, linkUid);
         // A completed session's object now backs a live entry, and its
         // reservation is already settled — nothing left for abort to undo.
         if (session.status === 'completed') return;

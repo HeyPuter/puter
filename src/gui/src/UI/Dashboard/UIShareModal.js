@@ -33,6 +33,8 @@ import { share_outcome } from '../../helpers/shareOutcome.js';
 import { aggregateOwners, aggregateShares, linkShareState, missingPathsFor, publicLinkState } from './shareAggregate.js';
 import { libraryEnabled } from './library/libraryClient.js';
 import { createExpiryControl, DEFAULT_LINK_DAYS, inDays, linkExpired } from './library/publicLink.js';
+import { createUploadLinkSection } from './library/uploadLink.js';
+import UIDashboardDialog from './UIDashboardDialog.js';
 import shareRecipientPicker from '../../helpers/shareRecipientPicker.js';
 import { isOverlayOnTop } from './dashboardOverlay.js';
 import { teams_for_sharing } from '../../helpers/shareTeams.js';
@@ -258,6 +260,7 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     const $link_note = $overlay.find('.share-modal-general-note');
     const $link_icon = $overlay.find('.share-modal-general-icon');
     const $copy_link = $overlay.find('.share-modal-copy-link');
+    const $done = $overlay.find('.share-modal-done');
     const link_expiry = public_links
         ? createExpiryControl({
             onChange: expiresAt => set_link_access('read', link_expiry.select, { expiresAt }),
@@ -265,6 +268,34 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
         })
         : null;
     if ( link_expiry ) $overlay.find('.share-modal-general').append(link_expiry.root);
+    const may_take_uploads = allow_manage && libraryEnabled('uploadLinks');
+    /** The link that adds files, once the one item turns out to be a folder. */
+    let upload_link = null;
+    let last_shares = null;
+    const add_upload_link = () => {
+        upload_link = createUploadLinkSection({
+            uid: single_uid,
+            path: target_paths[0],
+            onDone: message => show_success(html_encode(message)),
+            onProblem: (message) => {
+                if ( ! closed ) return show_error(html_encode(message));
+                UIDashboardDialog({
+                    title: i18n('library_upload_heading', [], false),
+                    message: i18n('library_upload_late_problem', { name: targets[0].name, reason: message }),
+                    tone: 'error',
+                    $container: $root,
+                });
+            },
+            onChanged: () => {
+                invalidate_shared_roots();
+                return refresh();
+            },
+            // What was filled in would go without a word.
+            onForm: isOpen => $done.prop('disabled', isOpen),
+        });
+        $overlay.find('.share-modal-body').append(upload_link.root);
+        if ( last_shares ) upload_link.setShares(last_shares);
+    };
 
     /**
      * Where the selection stands on "anyone with the link", as last listed.
@@ -274,6 +305,7 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     /** The one item's uid, which its link is built on. Single item only. */
     let single_uid = is_multi ? null : (targets[0].fsentry?.uid ?? null);
     $copy_link.prop('hidden', ! single_uid);
+    if ( may_take_uploads && ! is_multi && targets[0].fsentry?.is_dir ) add_upload_link();
 
     // Focus returns to wherever the user was (usually the shared row) when
     // the modal closes. While it's up, the recipient input takes it on
@@ -509,7 +541,7 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
 
         // One listing per item: a slow or failed item must not hide the rest.
         const settled = await Promise.allSettled(
-            target_paths.map((target) => puter.fs.getShares(target)),
+            target_paths.map((target) => puter.fs.getShares(upload_link ? { uid: single_uid } : target)),
         );
         if ( seq !== refresh_seq ) return;
 
@@ -543,6 +575,8 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
         // Only the owner gets the address; anyone else copies the item's own.
         if ( ! allow_manage && link_state.access === 'public' ) link_state = { access: 'anyone', mode: 'read' };
         render_link_access();
+        last_shares = by_path.get(target_paths[0]);
+        if ( last_shares ) upload_link?.setShares(last_shares);
         if ( failure ) show_error(i18n('share_load_partial_failed'));
     };
 
@@ -602,7 +636,7 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
         backdrop_pressed = e.target === $overlay[0];
     });
     $overlay.on('click', function (e) {
-        if ( e.target === $overlay[0] && backdrop_pressed ) close();
+        if ( e.target === $overlay[0] && backdrop_pressed && ! $done.prop('disabled') ) close();
     });
     $(document).on(`keydown.share-modal-${modal_id}`, function (e) {
         // A gate or upgrade window opened over the modal takes its own Escape.
@@ -709,12 +743,12 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
     // its error, and rejects with the first when every item was refused. A
     // run that fails otherwise (rate limit, network) ends it there, rejecting
     // with that error and the count withdrawn before it as `withdrawn`.
-    const revoke_access = async (recipient, paths) => {
+    const revoke_access = async (recipient, paths, options = {}) => {
         const failed = [];
         let attempted = 0;
         for ( const run of chunk(paths, MAX_ITEMS_PER_REQUEST) ) {
             try {
-                const result = await puter.fs.unshare({ paths: run, recipient });
+                const result = await puter.fs.unshare({ paths: run, recipient, ...options });
                 failed.push(...(result?.failed ?? []));
             } catch (err) {
                 // Only a rejection for refused pairs lists them.
@@ -760,7 +794,8 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
                 link_state = { access: 'anyone', mode };
                 show_success(i18n(`share_link_on_${mode === 'write' ? 'write' : 'read'}${is_multi ? '_items' : ''}`));
             } else {
-                const failed = await revoke_access({ anyone: true }, target_paths);
+                // Without a mode, a link that adds files would end with it.
+                const failed = await revoke_access({ anyone: true }, target_paths, may_take_uploads ? { mode: 'read' } : {});
                 if ( failed.length ) {
                     link_state = { access: 'mixed', mode: null };
                     outcome_error = `${i18n('share_link_off_partial', { count: total - failed.length, total })}. ${error_html(failed[0])}`;
@@ -847,6 +882,7 @@ export default function UIShareModal ({ items, path: item_path, name, owner, fse
             if ( closed ) return;
             single_uid = stat?.uid ?? null;
             render_link_access();
+            if ( may_take_uploads && stat?.is_dir && ! upload_link ) add_upload_link();
         }).catch(() => { /* the button just stays hidden */ });
     }
 

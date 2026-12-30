@@ -106,12 +106,12 @@ describe('UIItemPropertiesModal', () => {
     });
 
     describe('for a file', () => {
-        const open = async ({ library, path = '/alice/a.txt', statPath = path, shared = [], isDir = false, ...opts } = {}) => {
+        const open = async ({ library, path = '/alice/a.txt', statPath = path, shared = [], isDir = false, metadata, ...opts } = {}) => {
             window.gui_params = { file_library: { metadata: false, versions: false, publicLinks: false, ...library } };
             window.user = { username: 'alice' };
             window.trash_path = '/alice/Trash';
             window.byte_format = bytes => `${bytes} B`;
-            const fsentry = { uid: 'f1', id: 'f1', name: 'a.txt', path: statPath, is_dir: isDir, type: 'text/plain', size: 1, modified: 1700000000, created: 1700000000, versions: [{ id: 'old-style', timestamp: 1700000000 }] };
+            const fsentry = { uid: 'f1', id: 'f1', name: 'a.txt', path: statPath, is_dir: isDir, type: 'text/plain', size: 1, modified: 1700000000, created: 1700000000, versions: [{ id: 'old-style', timestamp: 1700000000 }], metadata };
             globalThis.puter = { fs: {
                 stat: vi.fn(({ success }) => {
                     success(fsentry);
@@ -133,6 +133,21 @@ describe('UIItemPropertiesModal', () => {
             expect($('.item-props-version-id').text()).toBe('old-style');
             expect(puter.fs.getMetadata).not.toHaveBeenCalled();
             expect(puter.fs.listVersions).not.toHaveBeenCalled();
+        });
+
+        it('says which upload link a file came through, where there are any', async () => {
+            const added = () => $('[data-row="uploadLink"] .item-props-value').text();
+            const through = title => JSON.stringify({ 'puter:uploadLink': { uid: 'l1', title, receivedAt: '2031-05-04T12:00:00.000Z' } });
+            await open({ library: { uploadLinks: true }, metadata: through('<b>Saturday</b>') });
+            expect(added()).toBe('<b>Saturday</b>');
+            expect(puter.fs.stat).toHaveBeenCalledTimes(1);
+            expect(puter.fs.getMetadata).not.toHaveBeenCalled();
+            document.body.innerHTML = '';
+            await open({ library: { uploadLinks: true }, metadata: through(null) });
+            expect(added()).toBe('library_added_through_link');
+            document.body.innerHTML = '';
+            await open({ metadata: through('Saturday') });
+            expect($('[data-row="uploadLink"]')).toHaveLength(0);
         });
 
         it('loads details and versions as their tabs are opened', async () => {

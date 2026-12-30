@@ -9,6 +9,7 @@
     --link-text-muted: #5f6b7d;
     --link-accent: hsl(213.05, 74.22%, 45%);
     --link-focus: hsl(213.05, 74.22%, 45%);
+    --link-error: #b42318;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -20,6 +21,7 @@
         --link-text: #e2e8f0;
         --link-text-muted: #a1a1aa;
         --link-focus: hsl(213.05, 74.22%, 65%);
+        --link-error: #f97066;
     }
 }
 
@@ -262,6 +264,105 @@ noscript,
     border-color: transparent;
     color: #ffffff;
     background: var(--link-accent);
+}
+
+/* -- Sending files -- */
+
+#public-link.public-link-send {
+    max-width: 720px;
+}
+
+.public-link-send > header {
+    overflow-wrap: anywhere;
+}
+
+.public-link-send > header > * + * {
+    margin-top: 4px;
+}
+
+.public-link-drop {
+    padding: 36px 16px;
+    border: 2px dashed var(--link-border);
+    border-radius: 8px;
+    text-align: center;
+    background: var(--link-surface);
+}
+
+.public-link-drop .public-link-details {
+    margin-top: 8px;
+}
+
+.public-link-drop-over {
+    border-color: var(--link-focus);
+    background: var(--link-hover);
+}
+
+.public-link-notice:not(:empty) {
+    margin-top: 16px;
+    padding: 14px 16px;
+    border: 1px solid var(--link-border);
+    border-radius: 8px;
+    background: var(--link-surface);
+}
+
+.public-link-send h2 {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.public-link-send section {
+    margin-top: 28px;
+}
+
+.public-link-uploads {
+    margin-top: 8px;
+    list-style: none;
+}
+
+.public-link-uploads li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 16px;
+    align-items: center;
+    padding: 12px 0;
+    border-top: 1px solid var(--link-border);
+}
+
+.public-link-uploads .public-link-name {
+    margin: 0;
+    padding: 0;
+}
+
+.public-link-uploads .public-link-details {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.public-link-uploads li[data-state="failed"] .public-link-details {
+    color: var(--link-error);
+}
+
+.public-link-uploads progress {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 6px;
+    accent-color: var(--link-focus);
+}
+
+.public-link-spoken {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* Nothing to drag there. */
+@media (hover: none) {
+    .public-link-drop .public-link-details {
+        display: none;
+    }
 }
 
 /* -- Viewer -- */

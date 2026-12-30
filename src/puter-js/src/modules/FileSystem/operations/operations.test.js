@@ -1425,4 +1425,31 @@ describe('no-account link shares', () => {
         expect(asked).toHaveLength(1);
         expect(asked[0].url).toMatch(/\/share\/public\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[\w-]{43}$/);
     });
+
+    it('sends what an upload link is set to, and exposes what it received', async () => {
+        const settings = { title: 'Photos', maxFileSize: 1, maxFiles: 2, maxTotalSize: 3 };
+        const received = { files: 1, bytes: 1 };
+        FakeXHR.respondWith = (body, xhr) => {
+            if ( xhr.url.includes('/share/public/') ) {
+                xhr.status = 404;
+                return { code: 'link_not_found' };
+            }
+            xhr.status = 200;
+            return { results: [{ status: 'success', uid: 's', mode: 'upload', anyone: true, requireAccount: false, ...settings, received, pausedBecause: 'publicFolder' }] };
+        };
+        const recipient = { anyone: true, requireAccount: false };
+        const [link] = await fs.share({ path: '/a', recipient, mode: 'upload', ...settings });
+        expect(lastBody()).toMatchObject({ mode: 'upload', ...settings });
+        expect(link).toMatchObject({ mode: 'upload', ...settings, received, pausedBecause: 'publicFolder' });
+
+        // The server says when they don't belong, or ignores them.
+        await fs.share({ path: '/a', recipient, maxFiles: 2 });
+        expect(lastBody()).toMatchObject({ mode: 'read', maxFiles: 2 });
+
+        FakeXHR.respondWith = () => ({ revoked: 1 });
+        await fs.unshare({ path: '/a', recipient: { anyone: true }, mode: 'upload' });
+        expect(lastBody()).toMatchObject({ recipients: [{ anyone: true }], mode: 'upload' });
+        await fs.unshare({ path: '/a', recipient: { anyone: true } });
+        expect(lastBody()).not.toHaveProperty('mode');
+    });
 });

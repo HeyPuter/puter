@@ -54,6 +54,8 @@ That is the view from your own session. An **app** asking on your behalf is show
 
 If the item is open to **anyone with the link** (see [`share()`](/FS/share/)), that share is listed too, with `anyone: true` and a `null` `holder` — inherited from a folder above when the folder is what was opened. A [link without an account](/FS/share/#links-that-work-without-an-account) also has `requireAccount: false`, `expiresAt` and, for the item's owner, `url`. It is left out while the owner's plan does not cover link sharing, because nobody can use it then.
 
+A directory's own [link that takes files](/FS/share/#links-that-take-files) is listed with `mode: 'upload'`, its limits, and what it has `received`. While people the owner didn't name can see the directory, it carries `pausedBecause` and takes nothing.
+
 It also includes **invitations** — shares aimed at an email address with no confirmed account yet. Those carry `pending: true`, a `null` `holder`, and the address in `recipientEmail`. They grant nothing until the recipient confirms that address, and [`unshare()`](/FS/unshare/) cancels one before it is claimed.
 
 `recipientEmail` is set only for the item's **owner** and for whoever **sent** that invitation; for anyone else the invitation is listed without it. Someone else's invitation is not yours to cancel either, so nothing is lost with the address. An app never sees it, whoever it acts for.

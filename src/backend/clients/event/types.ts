@@ -967,8 +967,8 @@ export type EventMap = {
         rotated?: true;
     };
     /**
-     * Access was taken back, once per call, whatever else was withdrawn with
-     * it. Deleting or handing over the item emits none.
+     * Access was taken back, once per call and link, whatever else was
+     * withdrawn with it. Deleting or handing over the item emits none.
      */
     'share.withdrawn': {
         entry: FSEntry;

@@ -27,6 +27,8 @@ export interface SignedUploadInput {
     uploadMode: 'single' | 'multipart';
     expiresInSeconds: number;
     multipartPartSize?: number;
+    /** That size as it is, where otherwise only a larger one than usual counts. */
+    exactPartSize?: boolean;
 }
 
 export interface SignedUploadPart {

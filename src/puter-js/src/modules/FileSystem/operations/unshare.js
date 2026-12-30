@@ -32,6 +32,10 @@ const toFailure = (result) => ({
  * yourself as the recipient to leave a share someone else gave you, which an
  * app can't do for you.
  *
+ * With `{ anyone: true }`, `mode` picks one of the item's links: `'upload'` for
+ * the one that adds files, any other for the one that opens the item. Left out,
+ * both end.
+ *
  * Resolves with the number of grants actually removed, which is `0` when there
  * was nothing to withdraw, and the recipient/item pairs that were refused. A
  * refused pair does not fail the others. The promise rejects only when every
@@ -59,6 +63,7 @@ const unshare = defineOperation({
                     firstDefined(options, 'recipient', 'recipients'),
                 ),
                 items,
+                ...(options.mode === undefined ? {} : { mode: options.mode }),
             },
             transform: (/** @type {{ revoked?: number, results?: Record<string, unknown>[] }} */ response) => {
                 const results = response.results ?? [];

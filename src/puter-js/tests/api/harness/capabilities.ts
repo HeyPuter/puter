@@ -160,7 +160,12 @@ export const loadPuterJsTestOptions = (
             userHandlers: true,
         },
         kv: { shareHandles: true },
-        fileLibrary: { metadata: true, versions: true, publicLinks: true },
+        fileLibrary: {
+            metadata: true,
+            versions: true,
+            publicLinks: true,
+            uploadLinks: true,
+        },
     };
 
     for (const mapping of MAPPINGS) {

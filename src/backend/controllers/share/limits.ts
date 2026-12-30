@@ -85,3 +85,18 @@ export const PUBLIC_LINK_CONTENT_CONCURRENT: RouteOptions['concurrent'] = {
     limit: 200,
     key: linkKey,
 };
+
+/** Files a link's visitors start to send. */
+export const UPLOAD_LINK_START_LIMIT: RouteRateLimit = {
+    scope: 'share:upload-start',
+    limit: 600,
+    window: 60_000,
+    key: linkKey,
+};
+/** Files they finish, or give up. */
+export const UPLOAD_LINK_FINISH_LIMIT: RouteRateLimit = {
+    scope: 'share:upload-finish',
+    limit: 1_200,
+    window: 60_000,
+    key: linkKey,
+};

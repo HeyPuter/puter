@@ -47,6 +47,25 @@ describe('renderPublicLinkPage', () => {
         });
     });
 
+    it('lets files be sent to the places given, and nowhere else', () => {
+        const uploadSources = [
+            'https://photos.storage.example.test/',
+            'https://storage.example.test/photos/',
+        ];
+        const page = {
+            title: 'Puter',
+            apiOrigin: 'https://api.example.test',
+            script: '/dist/public-link.min.js',
+        };
+        const { csp, html } = renderPublicLinkPage({ ...page, uploadSources });
+        const without = renderPublicLinkPage(page);
+        expect(directives(csp)).toEqual({
+            ...directives(without.csp),
+            'connect-src': `https://api.example.test ${uploadSources.join(' ')}`,
+        });
+        expect(html).toBe(without.html);
+    });
+
     it('allows scripts only from the directory of a bundle served elsewhere', () => {
         const { csp, html } = renderPublicLinkPage({
             title: 'Puter',

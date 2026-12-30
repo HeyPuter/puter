@@ -108,6 +108,19 @@ export const toShare = (row) => ({
             expiresAt: /** @type {string | null} */ (row.expiresAt ?? null),
         }),
     ...(row.url ? { url: /** @type {string} */ (row.url) } : {}),
+    // Only a link that adds files carries these.
+    ...(row.received
+        ? {
+            title: /** @type {string | null} */ (row.title ?? null),
+            maxFileSize: /** @type {number} */ (row.maxFileSize),
+            maxFiles: /** @type {number} */ (row.maxFiles),
+            maxTotalSize: /** @type {number} */ (row.maxTotalSize),
+            received: /** @type {{ files: number, bytes: number }} */ (row.received),
+            ...(row.pausedBecause
+                ? { pausedBecause: /** @type {Share['pausedBecause']} */ (row.pausedBecause) }
+                : {}),
+        }
+        : {}),
     ...(row.status === 'pending' || row.pending === true
         ? {
             pending: true,

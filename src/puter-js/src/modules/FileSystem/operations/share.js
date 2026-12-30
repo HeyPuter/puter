@@ -18,6 +18,9 @@ const noAccountLinkChecks = new WeakMap();
 /** Shaped like a real link's token, which gives it a rate limit of its own. */
 const unknownLinkToken = () => `${uuidv4()}.${`${uuidv4()}${uuidv4()}`.slice(0, 43)}`;
 
+// What only a link with `mode: 'upload'` takes. The server says so to others.
+const UPLOAD_OPTIONS = /** @type {const} */ (['title', 'maxFileSize', 'maxFiles', 'maxTotalSize']);
+
 const noAccountUnsupported = () => ({
     message: 'Links that work without an account are not available on this server.',
     code: 'not_enabled',
@@ -93,7 +96,8 @@ async function withdraw (rows) {
  * Gives another Puter user access to a file or directory. Relative paths
  * resolve against the app's root directory. `{ anyone: true }` opens the item
  * to anyone with the link instead: every signed-in account that names it, or
- * with `requireAccount: false`, anyone at all, read-only.
+ * with `requireAccount: false`, anyone at all, read-only. With `mode: 'upload'`
+ * that last link adds files to a directory and shows nothing in it.
  *
  * Resolves with one {@link Share} per recipient/item pair that succeeded. A
  * pair that fails — an unknown recipient, say — does not fail the others; its
@@ -129,6 +133,7 @@ const share = defineOperation({
         if ( ! noAccount && ((options.expiresAt ?? null) !== null || options.rotate) ) {
             throw { message: '`expiresAt` and `rotate` only apply to a link with `requireAccount: false`.', code: 'bad_request' };
         }
+        const uploadOptions = UPLOAD_OPTIONS.filter((name) => options[name] !== undefined);
         if ( noAccount ) await assertNoAccountLinks.call(this);
 
         return {
@@ -139,6 +144,7 @@ const share = defineOperation({
                 mode: options.mode ?? 'read',
                 ...(options.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }),
                 ...(options.rotate === undefined ? {} : { rotate: options.rotate }),
+                ...Object.fromEntries(uploadOptions.map((name) => [name, options[name]])),
             },
             transform: (/** @type {{ status: string, results: Record<string, unknown>[] }} */ response) => {
                 const results = response.results ?? [];

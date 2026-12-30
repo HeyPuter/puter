@@ -32,7 +32,7 @@ const COUNTS_AT_ONCE = 2;
 /**
  * Whether this deployment offers a part of the file library.
  *
- * @param {'metadata'|'versions'|'publicLinks'} part
+ * @param {'metadata'|'versions'|'publicLinks'|'uploadLinks'} part
  * @returns {boolean}
  */
 export const libraryEnabled = (part) => window.gui_params?.file_library?.[part] === true;

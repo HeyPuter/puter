@@ -97,7 +97,7 @@ const identify = (share, bucket) => {
     // business, not a row; one inherited from a folder above is shown, since
     // it can only be changed there.
     if ( share.anyone ) {
-        if ( bucket !== 'inherited' ) return null;
+        if ( bucket !== 'inherited' || share.mode === 'upload' ) return null;
         if ( share.requireAccount === false ) {
             return { key: 'anyone:no-account', name: i18n('library_link_public', [], false), teamUid: null };
         }
@@ -277,7 +277,8 @@ export const publicLinkState = (shares) => {
  * Where the selection stands on "anyone with the link": `restricted` when no
  * item is open, `anyone` (with the one mode, or null when they disagree) when
  * every item is, `mixed` in between. Only a link share on the item itself
- * counts — one inherited from a folder above is that folder's.
+ * counts — one inherited from a folder above is that folder's, and one that
+ * adds files opens nothing.
  *
  * `public` is every item having a link that needs no account, with those
  * links' addresses and expiry. Items open by different kinds are `mixed`.
@@ -289,7 +290,7 @@ export const publicLinkState = (shares) => {
 export const linkShareState = (paths, sharesByPath) => {
     const links = paths.map((item_path) =>
         (sharesByPath.get(item_path) ?? []).find(
-            (share) => share?.anyone && ! share.inheritedFrom,
+            (share) => share?.anyone && share.mode !== 'upload' && ! share.inheritedFrom,
         ),
     );
     const no_account = links.filter((share) => share?.requireAccount === false);

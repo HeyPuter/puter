@@ -142,6 +142,15 @@ export interface PendingUploadSession {
     // for them.
     reservationOwnerId?: number | null;
     reservedBytes?: number | null;
+    uploadLink?: SessionUploadLink | null;
+}
+
+/** The link that a visitor without an account started an upload through. */
+export interface SessionUploadLink {
+    /** Of the link's share row. */
+    uid: string;
+    /** What to call the file, if that is still free once it has arrived. */
+    name: string;
 }
 
 export interface PendingUploadCreateInput {
@@ -168,4 +177,5 @@ export interface PendingUploadCreateInput {
     expiresAt: number;
     reservationOwnerId?: number | null;
     reservedBytes?: number | null;
+    uploadLink?: SessionUploadLink | null;
 }

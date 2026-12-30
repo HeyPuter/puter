@@ -30,6 +30,7 @@ import type {
     ShareTarget,
 } from '../../services/share/ShareService.js';
 import { assertNoLinkOptions } from '../../services/share/noAccountLink.js';
+import { assertNoUploadOptions } from '../../services/share/uploadLink.js';
 import { expandTildePath } from '../../services/fs/resolveNode.js';
 import { toClientShare } from './clientShare.js';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
@@ -116,7 +117,10 @@ export class ShareController extends PuterController {
 
         const needsNoAccount = ({ anyone, requireAccount }: ShareRecipient) =>
             Boolean(anyone) && requireAccount === false;
-        if (!recipients.some(needsNoAccount)) assertNoLinkOptions(body);
+        if (!recipients.some(needsNoAccount)) {
+            assertNoLinkOptions(body);
+            assertNoUploadOptions(this.config, actor.user?.id, body);
+        }
 
         // Every (recipient, item) pair is a distinct (holder, entry) key, so
         // they can run together. Two writes to the *same* pair could not —
@@ -130,7 +134,8 @@ export class ShareController extends PuterController {
 
         const settledUnique = await runWithConcurrencyLimitSettled(
             unique,
-            SHARE_CONCURRENCY,
+            // An account may have so many of these, and each counts the others.
+            mode === 'upload' ? 1 : SHARE_CONCURRENCY,
             async ({ recipient, item }) => {
                 const share = await this.services.share.share(actor, {
                     ...item,
@@ -142,6 +147,10 @@ export class ShareController extends PuterController {
                               expiresAt:
                                   body.expiresAt as ShareInput['expiresAt'],
                               rotate: body.rotate as ShareInput['rotate'],
+                              title: body.title,
+                              maxFileSize: body.maxFileSize,
+                              maxFiles: body.maxFiles,
+                              maxTotalSize: body.maxTotalSize,
                           }
                         : {}),
                 });
@@ -221,7 +230,11 @@ export class ShareController extends PuterController {
             unique,
             SHARE_CONCURRENCY,
             ({ recipient, item }) =>
-                this.services.share.unshare(actor, { ...item, recipient }),
+                this.services.share.unshare(actor, {
+                    ...item,
+                    recipient,
+                    mode: body.mode,
+                }),
         );
         const settled = indexOf.map((i) => settledUnique[i]);
 

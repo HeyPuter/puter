@@ -70,6 +70,8 @@ export async function toClientShare(
             ? { requireAccount: false, expiresAt: share.expiresAt ?? null }
             : {}),
         ...(share.url === undefined ? {} : { url: share.url }),
+        // Only on a link that takes files: its limits and what it has received.
+        ...share.uploads,
         // Set on a share call only, so a listing stays silent about it.
         ...(share.isNew === undefined ? {} : { is_new: share.isNew }),
         uid_entry: share.entryUid,

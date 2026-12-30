@@ -6,7 +6,7 @@ platforms: [websites, apps, nodejs, workers]
 
 This method lists everything you have shared out, a page at a time, without naming an item first.
 
-To list the shares on one item you already know, use [`getShares()`](/FS/getShares/). This method lists them when you don't know the item. The listing includes invites to addresses that have no account yet (marked `pending`), items you opened to anyone with the link (marked `anyone`), and, for items you own, shares that a delegate with `manage` access issued on your behalf.
+To list the shares on one item you already know, use [`getShares()`](/FS/getShares/). This method lists them when you don't know the item. The listing includes invites to addresses that have no account yet (marked `pending`), items you opened to anyone with the link (marked `anyone`), [links that take files](/FS/share/#links-that-take-files) (with `mode: 'upload'`), and, for items you own, shares that a delegate with `manage` access issued on your behalf.
 
 > **What an app sees.** An app never gets more reach than it was given: this
 > listing shows an app only the shares on items it can reach in its own right.

@@ -40,6 +40,25 @@ const SHARED_IDS_CHUNK_SIZE = 1000;
 /** Invite rows one page of `deletePendingIssuedByApp` reads. */
 const PENDING_SWEEP_PAGE_SIZE = 500;
 
+/** Where `share_uploads` keeps what an owner sets. */
+const UPLOAD_LINK_COLUMNS = {
+    title: 'title',
+    maxFileSize: 'max_file_size',
+    maxFiles: 'max_files',
+    maxTotalSize: 'max_total_size',
+};
+
+/** What a link that takes files has beyond its `share` row. */
+const uploadOf = (row) => ({
+    title: row.title ?? null,
+    // Postgres reads a bigint back as a string.
+    maxFileSize: Number(row.max_file_size),
+    maxFiles: Number(row.max_files),
+    maxTotalSize: Number(row.max_total_size),
+    files: Number(row.files),
+    bytes: Number(row.bytes),
+});
+
 /**
  * CRUD over the `share` table.
  *
@@ -57,7 +76,8 @@ const PENDING_SWEEP_PAGE_SIZE = 500;
  * one exception: a row with `anyone` = 1 ("anyone with the link") has no holder
  * and no permission behind it, and is itself what the ACL reads. A link row
  * with a `link_nonce` needs no account and is the opposite: the ACL never sees
- * it, and only its token opens the node.
+ * it, and only its token opens the node. With `anyone` = 2 that token only adds
+ * files to the folder; `share_uploads` holds its limits and counts.
  */
 export class ShareStore extends PuterStore {
     onServerStart() {
@@ -196,7 +216,9 @@ export class ShareStore extends PuterStore {
         );
         const page = keysetPage(merged, size, this.config.jwt_secret_v2);
         return {
-            items: page.rows.map((r) => this.#normalizeRow(r)),
+            items: await this.#withUploads(
+                page.rows.map((r) => this.#normalizeRow(r)),
+            ),
             cursor: page.cursor,
         };
     }
@@ -1064,16 +1086,21 @@ export class ShareStore extends PuterStore {
      * @param {number[]} fsentryIds
      * @param {number} ownerId Who owns all of them
      */
-    async listAnyoneOnFsentries(fsentryIds, ownerId) {
+    async listAnyoneOnFsentries(fsentryIds, ownerId, { primary = false } = {}) {
         if (fsentryIds.length === 0) return [];
         const placeholders = fsentryIds.map(() => '?').join(', ');
         const open = this.#openLinkFilter(ownerId);
-        const rows = await this.#readAnyone(
+        const sql =
             `SELECT * FROM \`share\` WHERE \`fsentry_id\` IN (${placeholders}) ` +
-                `AND \`anyone\` = 1${open.sql} ORDER BY \`id\``,
-            [...fsentryIds, ...open.params],
-            fsentryIds.map((id) => ShareStore.revokedLinkKey('id', id)),
-        );
+            `AND \`anyone\` = 1${open.sql} ORDER BY \`id\``;
+        const params = [...fsentryIds, ...open.params];
+        const rows = primary
+            ? await this.clients.db.pread(sql, params)
+            : await this.#readAnyone(
+                  sql,
+                  params,
+                  fsentryIds.map((id) => ShareStore.revokedLinkKey('id', id)),
+              );
         return rows.map((r) => this.#normalizeRow(r));
     }
 
@@ -1261,6 +1288,212 @@ export class ShareStore extends PuterStore {
             );
         }
         return removed;
+    }
+
+    // -- Links that take files ----------------------------------------
+    //
+    // One row per folder with `anyone` = 2, and one in `share_uploads` beside
+    // it. Read from the primary throughout: what a visitor may still send
+    // depends on the last upload that finished.
+
+    /**
+     * A link that takes files, with its folder's uuid, limits and counts.
+     *
+     * @param {string} uid
+     */
+    async getUploadLink(uid) {
+        return this.#uploadLinkBy('uid', uid);
+    }
+
+    /**
+     * The link that takes files for one folder, expired or not, if any.
+     *
+     * @param {number} fsentryId
+     */
+    async getUploadLinkOn(fsentryId) {
+        return this.#uploadLinkBy('fsentry_id', fsentryId);
+    }
+
+    async #uploadLinkBy(column, value) {
+        const [row] = await this.clients.db.pread(
+            'SELECT `share`.*, `share_uploads`.*, ' +
+                '`fsentries`.`uuid` AS `entry_uuid` FROM `share` ' +
+                'JOIN `share_uploads` ON `share_uploads`.`share_id` = `share`.`id` ' +
+                'JOIN `fsentries` ON `fsentries`.`id` = `share`.`fsentry_id` ' +
+                `WHERE \`share\`.\`${column}\` = ? AND ` +
+                '`share`.`anyone` = 2 LIMIT 1',
+            [value],
+        );
+        return row
+            ? { ...this.#normalizeRow(row), upload: uploadOf(row) }
+            : null;
+    }
+
+    /** How many links that take files work for this owner. */
+    async countUploadLinks(issuerUserId) {
+        const rows = await this.clients.db.pread(
+            'SELECT COUNT(*) AS `count` FROM `share` WHERE ' +
+                '`issuer_user_id` = ? AND `anyone` = 2 AND `expires_at` > ?',
+            [issuerUserId, Date.now()],
+        );
+        return Number(rows[0]?.count ?? 0);
+    }
+
+    /**
+     * Make a folder's link that takes files, or change the one it has, which
+     * keeps its address, its counts and whatever `changes` leaves out. One that
+     * has ended is replaced by a new one. Null, with nothing changed, unless
+     * the issuer owns the folder as the statement runs.
+     *
+     * @param {object} input
+     * @param {number} input.issuerUserId
+     * @param {number} input.fsentryId
+     * @param {string} input.nonce For a new link, or a new address
+     * @param {boolean} input.rotate Give a link already there a new address
+     * @param {Partial<
+     *     import('../../services/share/uploadLink').UploadLinkSettings
+     * >} input.changes
+     * @param {import('../../services/share/uploadLink').UploadLinkSettings} input.defaults
+     *   For a new link
+     */
+    async saveUploadLink({
+        issuerUserId,
+        fsentryId,
+        nonce,
+        rotate,
+        changes,
+        defaults,
+    }) {
+        const { db } = this.clients;
+        const whenNew = { ...defaults, ...changes };
+        const changed = Object.entries(UPLOAD_LINK_COLUMNS).filter(
+            ([name]) => changes[name] !== undefined,
+        );
+        // As in `upsertAnyone`: waits for a change of owner underway.
+        const lock = db.case({
+            sqlite: '',
+            mysql: 'LOCK IN SHARE MODE ',
+            postgres: 'FOR SHARE ',
+        });
+        await db.batchWrite(
+            [
+                {
+                    statement:
+                        'DELETE FROM `share` WHERE `fsentry_id` = ? AND ' +
+                        '`anyone` = 2 AND `issuer_user_id` = ? AND `expires_at` <= ?',
+                    values: [fsentryId, issuerUserId, Date.now()],
+                },
+                {
+                    statement:
+                        'INSERT INTO `share` (`uid`, `issuer_user_id`, ' +
+                        '`recipient_email`, `fsentry_id`, `anyone`, `mode`, ' +
+                        '`data`, `link_nonce`, `expires_at`, ' +
+                        '`entry_owner_user_id`, `applied_at`) ' +
+                        'SELECT ?, ?, ?, `fsentries`.`id`, 2, ?, ?, ?, ?, ' +
+                        '`fsentries`.`user_id`, CURRENT_TIMESTAMP FROM `fsentries` ' +
+                        `WHERE \`fsentries\`.\`id\` = ? AND \`fsentries\`.\`user_id\` = ? ${lock}` +
+                        db.upsertClause(
+                            ['fsentry_id', 'anyone'],
+                            [
+                                'issuer_user_id',
+                                ...(changes.expiresAt ? ['expires_at'] : []),
+                                ...(rotate ? ['link_nonce'] : []),
+                            ],
+                        ),
+                    values: [
+                        uuidv4(),
+                        issuerUserId,
+                        '',
+                        'upload',
+                        '{}',
+                        nonce,
+                        whenNew.expiresAt,
+                        fsentryId,
+                        issuerUserId,
+                        issuerUserId,
+                        ...(changes.expiresAt ? [changes.expiresAt] : []),
+                        ...(rotate ? [nonce] : []),
+                    ],
+                },
+                {
+                    statement:
+                        (changed.length
+                            ? 'INSERT INTO `share_uploads`'
+                            : db.insertIgnoreInto('share_uploads')) +
+                        ` (\`share_id\`, ${Object.values(UPLOAD_LINK_COLUMNS)
+                            .map((column) => `\`${column}\``)
+                            .join(', ')}) ` +
+                        'SELECT `share`.`id`, ?, ?, ?, ? FROM `share` JOIN ' +
+                        '`fsentries` ON `fsentries`.`id` = `share`.`fsentry_id` ' +
+                        'WHERE `share`.`fsentry_id` = ? AND `share`.`anyone` = 2 ' +
+                        'AND `fsentries`.`user_id` = ? ' +
+                        (changed.length
+                            ? db.upsertClause(
+                                  ['share_id'],
+                                  changed.map(([, column]) => column),
+                              )
+                            : db.insertIgnoreSuffix()),
+                    values: [
+                        ...Object.keys(UPLOAD_LINK_COLUMNS).map(
+                            (name) => whenNew[name],
+                        ),
+                        fsentryId,
+                        issuerUserId,
+                        ...changed.map(([name]) => changes[name]),
+                    ],
+                },
+            ],
+            { retryLockConflicts: true, readCommitted: true },
+        );
+        const row = await this.getUploadLinkOn(fsentryId);
+        if (!row || Number(row.issuer_user_id) !== Number(issuerUserId)) {
+            return null;
+        }
+        // Whoever holds the link reads it again.
+        await this.#markLinksRevoked([fsentryId]);
+        return row;
+    }
+
+    /**
+     * @param {number} fsentryId
+     * @param {string} [entryUuid] The folder's uuid; looked up when omitted.
+     */
+    async deleteUploadLink(fsentryId, entryUuid) {
+        const result = await this.clients.db.write(
+            'DELETE FROM `share` WHERE `fsentry_id` = ? AND `anyone` = 2',
+            [fsentryId],
+        );
+        if (result.anyRowsAffected) {
+            await this.#markLinksRevoked(
+                [fsentryId],
+                entryUuid ? [entryUuid] : undefined,
+            );
+        }
+        return result.anyRowsAffected;
+    }
+
+    /**
+     * Give rows of links that take files their `upload`: limits and counts.
+     * Rows of any other kind stay as they are.
+     */
+    async #withUploads(rows) {
+        const ids = rows
+            .filter((row) => Number(row.anyone) === 2)
+            .map((row) => row.id);
+        if (ids.length === 0) return rows;
+        const found = await this.clients.db.pread(
+            'SELECT * FROM `share_uploads` WHERE `share_id` IN ' +
+                `(${ids.map(() => '?').join(', ')})`,
+            ids,
+        );
+        const byShare = new Map(
+            found.map((upload) => [Number(upload.share_id), uploadOf(upload)]),
+        );
+        return rows.flatMap((row) => {
+            if (Number(row.anyone) !== 2) return [row];
+            const upload = byShare.get(Number(row.id));
+            return upload ? [{ ...row, upload }] : [];
+        });
     }
 
     /** Reads of these nodes' links go to the primary, here and in peers. */
@@ -1564,17 +1797,25 @@ export class ShareStore extends PuterStore {
 
     /**
      * `WHERE` fragment leaving out links nobody can open: expired ones, and
-     * every link that needs no account while those are off for the owner.
+     * every link of a kind that is off for the owner.
      *
      * @param {number} ownerId
      */
     #openLinkFilter(ownerId) {
-        return fileLibraryFor(this.config, ownerId).publicLinks
-            ? {
-                  sql: ' AND (`expires_at` IS NULL OR `expires_at` > ?)',
-                  params: [Date.now()],
-              }
-            : { sql: ' AND `link_nonce` IS NULL', params: [] };
+        const { publicLinks, uploadLinks } = fileLibraryFor(
+            this.config,
+            ownerId,
+        );
+        if (!publicLinks && !uploadLinks) {
+            return { sql: ' AND `link_nonce` IS NULL', params: [] };
+        }
+        let off = '';
+        if (!uploadLinks) off = ' AND (`anyone` IS NULL OR `anyone` = 1)';
+        if (!publicLinks) off = ' AND (`link_nonce` IS NULL OR `anyone` = 2)';
+        return {
+            sql: ` AND (\`expires_at\` IS NULL OR \`expires_at\` > ?)${off}`,
+            params: [Date.now()],
+        };
     }
 
     /** Both halves of `listOutbound`, projected onto their issuing app. */
