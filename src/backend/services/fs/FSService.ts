@@ -335,6 +335,12 @@ const isAppDataRootPath = (path: string): boolean => {
     );
 };
 
+/** `/<username>/AppData`: the folder holding every app's root. */
+const isAppDataFolderPath = (path: string): boolean => {
+    const segments = path.split('/');
+    return segments.length === 3 && segments[2]?.toLowerCase() === 'appdata';
+};
+
 /** Ends a subtree removal whose `proceed` check said to stop. */
 class RemovalStopped extends Error {}
 
@@ -2847,6 +2853,7 @@ export class FSService extends PuterService {
             signedWriteRequest.fileMetadata,
         );
         if (signedWriteRequest.directory) {
+            await this.#assertCreatesNoForeignAppData(normalizedInput.path);
             const { entries, createdDirectoryEntries } =
                 await this.stores.fsEntry.ensureDirectoriesForUserWithCreated(
                     userId,
@@ -3069,6 +3076,7 @@ export class FSService extends PuterService {
             }
             directoryPathSet.add(targetPath);
         }
+        await this.#assertCreatesNoForeignAppData(...directoryPathSet);
         // Directories this batch will create, which file targets are resolved
         // against before they exist.
         const pendingDirectoryPaths = new Set<string>();
@@ -5833,12 +5841,9 @@ export class FSService extends PuterService {
         await this.#assertCanRename(entry, userId);
         this.#assertUsableName(newName);
         if (entry.name === newName) return entry;
-        this.#assertAppDataRootsStay(entry.path);
+        const newPath = childPath(pathPosix.dirname(entry.path), newName);
+        this.#assertAppDataStays(entry.path, newPath);
         await this.#assertCrossAppDeleteAllowed(entry, 'rename');
-
-        const parentPath = pathPosix.dirname(entry.path);
-        const newPath =
-            parentPath === '/' ? `/${newName}` : `${parentPath}/${newName}`;
 
         // Reject if another entry already owns the target path.
         const collision = await this.stores.fsEntry.getEntryByPath(newPath, {
@@ -6059,18 +6064,20 @@ export class FSService extends PuterService {
     /**
      * An AppData root's name is its app's uid, launch adopts whatever directory
      * holds that name, and grants on an entry follow it when it moves. So only
-     * the account itself, in its own home, may rename or move a root, or put an
-     * entry in a root's place.
+     * the account itself, in its own home, may rename or move a root or the
+     * AppData folder, or put an entry in the place of either.
      */
-    #assertAppDataRootsStay(...paths: string[]): void {
-        const roots = paths.filter(isAppDataRootPath);
-        if (roots.length === 0) return;
+    #assertAppDataStays(...paths: string[]): void {
+        const held = paths.filter(
+            (path) => isAppDataRootPath(path) || isAppDataFolderPath(path),
+        );
+        if (held.length === 0) return;
         const actor = Context.get('actor') as Actor | undefined;
         if (!actor || isSystemActor(actor)) return;
         const username = actor.user?.username;
         if (
             isAccountContext(actor) &&
-            roots.every((path) => path.split('/')[1] === username)
+            held.every((path) => path.split('/')[1] === username)
         ) {
             return;
         }
@@ -6084,11 +6091,13 @@ export class FSService extends PuterService {
     /**
      * Creating at `paths`: an app may not create inside another app's closed
      * AppData, its root included, and anyone else may put an entry in a root's
-     * place only as {@link FSService.#assertAppDataRootsStay} allows.
+     * place only as {@link FSService.#assertAppDataStays} allows.
      */
     async #assertCreatesNoForeignAppData(...paths: string[]): Promise<void> {
         const app = (Context.get('actor') as Actor | undefined)?.effectiveApp;
-        if (!app) return this.#assertAppDataRootsStay(...paths);
+        if (!app) {
+            return this.#assertAppDataStays(...paths.filter(isAppDataRootPath));
+        }
         const closed = await closedAppDataOwners(
             this.stores.app,
             paths,
@@ -7156,7 +7165,7 @@ export class FSService extends PuterService {
         const targetPath = pathIn(name);
         // Ahead of the overwrite below. A deduped name keeps the parent, so it
         // is covered too.
-        this.#assertAppDataRootsStay(source.path, targetPath);
+        this.#assertAppDataStays(source.path, targetPath);
         const newMetadata = this.#reconcileTrashMetadata(
             source,
             destinationParent,
@@ -7477,9 +7486,11 @@ export class FSService extends PuterService {
 
         const name = input.newName ?? source.name;
         this.#assertUsableName(name);
-        await this.#assertCreatesNoForeignAppData(
-            childPath(destinationParent.path, name),
-        );
+        const targetPath = childPath(destinationParent.path, name);
+        // The copy brings its own contents, so it can hold any app's root.
+        if (isAppDataFolderPath(targetPath))
+            this.#assertAppDataStays(targetPath);
+        await this.#assertCreatesNoForeignAppData(targetPath);
         const copy = () => this.#copyOnto(userId, input, name);
         try {
             if (!source.isDir || !input.overwrite) return await copy();
