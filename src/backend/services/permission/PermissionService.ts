@@ -142,10 +142,16 @@ export class PermissionService extends PuterService {
     async #validateUserAppGrant(
         actor: Actor,
         permission: string,
+        app: string | { uid: string },
     ): Promise<void> {
-        for (const validator of this.userAppGrantValidators) {
-            if (validator.matches(permission))
-                await validator.validate({ actor, permission });
+        const validators = this.userAppGrantValidators.filter((validator) =>
+            validator.matches(permission),
+        );
+        if (validators.length === 0) return;
+        const { uid: appUid } =
+            typeof app === 'string' ? await this.#requireApp(app) : app;
+        for (const validator of validators) {
+            await validator.validate({ actor, permission, appUid });
         }
     }
 
@@ -1651,13 +1657,14 @@ export class PermissionService extends PuterService {
      */
     async assertUserAppPermissionWritable(
         actor: Actor,
+        appIdentifier: string,
         permission: string,
     ): Promise<void> {
         const rewritten = await this.#rewriteForUserAppWrite(actor, permission);
         this.assertGrantableFsPermission(rewritten);
         await this.#assertReachableFsPath(actor, permission, rewritten);
         this.#assertFitsColumn(rewritten);
-        await this.#validateUserAppGrant(actor, rewritten);
+        await this.#validateUserAppGrant(actor, rewritten, appIdentifier);
     }
 
     /** `resolvedApp` is `appIdentifier`'s row when the caller already read it. */
@@ -1675,8 +1682,8 @@ export class PermissionService extends PuterService {
         this.assertGrantableFsPermission(permission);
         await this.#assertReachableFsPath(actor, askedFor, permission);
         this.#assertFitsColumn(permission);
-        await this.#validateUserAppGrant(actor, permission);
         const app = resolvedApp ?? (await this.#requireApp(appIdentifier));
+        await this.#validateUserAppGrant(actor, permission, app);
         const userId = this.#requireUserId(actor);
 
         // Only this layer writes `grantedAs`, so revoke can trust it.

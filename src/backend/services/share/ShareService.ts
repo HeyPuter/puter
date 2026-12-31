@@ -20,6 +20,7 @@
 import { contentType as contentTypeFromMime } from 'mime-types';
 import { posix as pathPosix } from 'node:path';
 import {
+    isAccessTokenActor,
     isAccountContext,
     isAppActor,
     isPlainUserActor,
@@ -82,6 +83,12 @@ import {
 import { SubscriptionCache } from '../events/subscriptionCache.js';
 import { KV_SHARE_ACCESS_LEVELS, kvShareRoot } from '../kvShare/kvShares.js';
 import { PuterService } from '../types';
+import {
+    appMayLinkAt,
+    assertLinkGrantable,
+    issuedByApp,
+    linkGrantFolder,
+} from './appLinks.js';
 import {
     isNoAccountLink,
     linkExpired,
@@ -292,6 +299,12 @@ const notOwnersLink = (): HttpError =>
         legacyCode: 'forbidden',
     });
 
+/** An item has one link, and this one isn't the calling app's to change. */
+const linkNotApps = (): HttpError =>
+    new HttpError(409, 'This item already has a link this app did not make', {
+        legacyCode: 'link_exists',
+    });
+
 /** The address an invite row was aimed at, as the sharer typed it. */
 const invitedAddress = (row: {
     data?: unknown;
@@ -316,20 +329,6 @@ const audienceOf = (recipient: ResolvedRecipient): ShareAudience => {
 
 /** What a link share may grant: access to the item, never authority over it. */
 const ANYONE_MODES: ReadonlySet<string> = new Set(['read', 'write']);
-
-/**
- * The app recorded on a share row, when one issued it. Two spellings in the
- * wild: pending rows were written with `issuerAppUid` before the keys were
- * unified on `issuedByApp`, and claiming carries `data` forward verbatim.
- */
-const issuedByApp = (row: { data?: unknown }): string | null => {
-    const data = row.data as {
-        issuedByApp?: unknown;
-        issuerAppUid?: unknown;
-    } | null;
-    const value = data?.issuedByApp ?? data?.issuerAppUid;
-    return typeof value === 'string' && value !== '' ? value : null;
-};
 
 /** `see` says a node is there; `list` is what says what is inside it. */
 const showsContents = (mode: unknown): boolean =>
@@ -470,6 +469,12 @@ export class ShareService extends PuterService {
      * first and cannot depend on this service.
      */
     override onServerStart(): void {
+        this.services.permission.registerUserAppGrantValidator({
+            id: 'fs-link-folder',
+            matches: (permission) => linkGrantFolder(permission) !== null,
+            validate: (grant) => assertLinkGrantable(this.stores, grant),
+        });
+
         this.clients.event.on(
             'outer.pubsub.share.ownerShared',
             (_key, data, meta) => {
@@ -580,6 +585,22 @@ export class ShareService extends PuterService {
             } catch (err) {
                 console.warn(
                     '[ShareService] failed to drop invites of an uninstalled app',
+                    err,
+                );
+            }
+        });
+
+        // The links stopped with the grant. Their rows go too, so granting it
+        // again doesn't open an address handed out before.
+        this.clients.event.on('permission.revoked', async (_key, data) => {
+            if (!data?.appUid) return;
+            const gone = data.permissions ?? [data.permission ?? ''];
+            if (!gone.some((permission) => linkGrantFolder(permission))) return;
+            try {
+                await this.#dropStoppedAppLinks(data.holderUserId, data.appUid);
+            } catch (err) {
+                console.warn(
+                    '[ShareService] failed to drop the links of an app',
                     err,
                 );
             }
@@ -1589,10 +1610,11 @@ export class ShareService extends PuterService {
                     : null,
                 this.#assertCanManage(actor, entry),
             ]);
-            this.#assertOwnsLinkShare(actor, entry, issuerId);
+            await this.#assertMayLinkShare(actor, entry, issuerId);
             return this.#withdrawLink(entry, issuerId, {
                 requireAccount,
                 noAccount: requireAccount === false || isNoAccountLink(link),
+                appUid: actingApp,
             });
         }
         // Nothing was granted, so there is only the invitation to take back.
@@ -1703,18 +1725,21 @@ export class ShareService extends PuterService {
             mode = null,
             requireAccount,
             noAccount,
+            appUid,
         }: {
             mode?: string | null;
             /** Take back only a link of this kind. */
             requireAccount?: boolean;
             /** The kind to announce. */
             noAccount: boolean;
+            /** Take back only a link this app made. */
+            appUid: string | null;
         },
     ): Promise<{ revoked: number }> {
         const removed = await this.stores.share.deleteAnyone(
             entry.id,
             entry.uuid,
-            { requireAccount },
+            { requireAccount, appUid },
         );
         if (!removed) return { revoked: 0 };
         this.#announceWithdrawn({
@@ -2445,9 +2470,13 @@ export class ShareService extends PuterService {
         const teamsById = await teamsLookup;
         // Link rows are the caller's own (owner-only by construction), so one
         // answer covers them all; only asked when there is one to show.
-        const linkCoveredLookup = rows.some((row) => row.anyone)
-            ? awaitLater(this.#linkSharingCovered(actor))
-            : null;
+        const linkRows = rows.filter((row) => row.anyone);
+        const linksLookup = awaitLater(
+            Promise.all([
+                linkRows.length > 0 ? this.#linkSharingCovered(actor) : true,
+                this.#standingLinks(linkRows, nodeById),
+            ]),
+        );
         // Three bounds. A claimed row needs the grant *this issuer* made to
         // still be there — on the pair alone, a grant withdrawn outside
         // `unshare` stays listed while anyone else grants the same holder the
@@ -2473,7 +2502,7 @@ export class ShareService extends PuterService {
                 this.#reachableBy(actor, [...entries.values()]),
                 this.#liveGroupGrants(rows, nodeById),
             ]);
-        const linkCovered = linkCoveredLookup ? await linkCoveredLookup : true;
+        const [linkCovered, standingLinks] = await linksLookup;
 
         const items: ResolvedShare[] = [];
         for (const row of rows) {
@@ -2492,7 +2521,7 @@ export class ShareService extends PuterService {
             // Its liveness is the grant, not a holder's reach.
             if (anyone) {
                 // Silent while the plan is lapsed, so not listed either.
-                if (!linkCovered) continue;
+                if (!linkCovered || !standingLinks.has(row)) continue;
                 // A link the caller issued on a node that has since changed
                 // hands is no longer theirs to see. One *they* own that another
                 // issuer left behind is, or they cannot find it to remove it.
@@ -2513,7 +2542,7 @@ export class ShareService extends PuterService {
             items.push(
                 this.#resolvedShareRow(row, entry, users, {
                     entryMeta: true,
-                    linkUrl: this.#maySeeLinkUrl(actor, entry),
+                    linkUrl: this.#maySeeLinkUrl(actor, entry, row),
                     ...(team
                         ? {
                               holderTeam: {
@@ -2637,10 +2666,11 @@ export class ShareService extends PuterService {
         // it back — the same bound as setting it.
         if (row.anyone) {
             await this.#assertCanManage(actor, entry);
-            this.#assertOwnsLinkShare(actor, entry, userId);
+            await this.#assertMayLinkShare(actor, entry, userId);
             return this.#withdrawLink(entry, userId, {
                 mode: row.mode as string,
                 noAccount: isNoAccountLink(row),
+                appUid: actingApp,
             });
         }
 
@@ -2887,8 +2917,14 @@ export class ShareService extends PuterService {
         // turns away is not a share the owner should see listed as one; it is
         // silent, and stays silent until the plan is back.
         let anyoneRows: OutboundShareRow[] = issuedHere(anyoneList);
-        if (anyoneRows.length > 0 && !(await this.#linkSharingCovered(entry))) {
-            anyoneRows = [];
+        if (anyoneRows.length > 0) {
+            const [covered, standing] = await Promise.all([
+                this.#linkSharingCovered(entry),
+                this.#standingLinks(anyoneRows, nodeById),
+            ]);
+            anyoneRows = covered
+                ? anyoneRows.filter((row) => standing.has(row))
+                : [];
         }
         const userIds = [
             ...[...rows, ...inherited.map((i) => i.row)].flatMap(
@@ -2981,6 +3017,7 @@ export class ShareService extends PuterService {
                 linkUrl: this.#maySeeLinkUrl(
                     actor,
                     nodeById.get(Number(row.fsentry_id)),
+                    row,
                 ),
                 via:
                     Number(row.fsentry_id) === entry.id
@@ -3011,16 +3048,25 @@ export class ShareService extends PuterService {
             userId,
         );
         // A link share nobody can use must not badge the item as shared, so
-        // the plan is asked only when some item's only share is a link.
-        const linkCovered = [...shared.values()].some((direct) => !direct)
-            ? await this.#linkSharingCovered(actor)
-            : false;
+        // that is asked only when some item's only share is a link.
+        const links = [...shared.values()].filter((row) => !row.direct);
+        const [linkCovered, standing] =
+            links.length > 0
+                ? await Promise.all([
+                      this.#linkSharingCovered(actor),
+                      this.#standingLinks(
+                          links,
+                          new Map(own.map((entry) => [entry.id, entry])),
+                      ),
+                  ])
+                : [false, new Set()];
         return new Map(
             own.map((entry) => {
-                const direct = shared.get(entry.id);
+                const row = shared.get(entry.id);
                 return [
                     entry.uuid,
-                    direct === true || (direct === false && linkCovered),
+                    row !== undefined &&
+                        (row.direct || (linkCovered && standing.has(row))),
                 ];
             }),
         );
@@ -3427,7 +3473,8 @@ export class ShareService extends PuterService {
      * covers link sharing — which is why the plan is checked here as well: a
      * lapsed plan silences an existing link, and a free account never gets to
      * mint one. Owner-only, since it opens the node to every account, a say a
-     * `manage` delegate — or an app acting for the owner — was never given.
+     * `manage` delegate was never given and an app only has where the owner
+     * granted it (`appLinks.ts`).
      *
      * With `noAccount` the same row holds a link opened by its token instead,
      * through `PublicLinkService`. A node has one or the other, never both.
@@ -3446,7 +3493,7 @@ export class ShareService extends PuterService {
                 { legacyCode: 'invalid_mode' },
             );
         }
-        this.#assertOwnsLinkShare(actor, entry, issuerId);
+        await this.#assertMayLinkShare(actor, entry, issuerId, mode);
         // Such a link would never open: shortcuts aren't followed.
         if (
             noAccount &&
@@ -3464,11 +3511,18 @@ export class ShareService extends PuterService {
             { events: this.clients.event, surface: 'share.anyone' },
         );
 
-        const prior = await this.stores.share.getAnyone(entry.id, {
+        const appUid = this.#actingAppUid(actor);
+        const found = await this.stores.share.getAnyone(entry.id, {
             // Which kind stands decides whether an address handed out has to
             // die, so a lagging replica can't be asked.
             primary: this.#hasPublicLinks(entry.userId),
         });
+        const prior = (await this.#clearStoppedLink(entry, found, appUid))
+            ? null
+            : found;
+        if (appUid && prior && issuedByApp(prior) !== appUid) {
+            throw linkNotApps();
+        }
         // Moving an existing link to another mode is not new reach. One of the
         // other kind reaches other people, and an expired one reaches nobody.
         const existing =
@@ -3486,7 +3540,7 @@ export class ShareService extends PuterService {
                 issuerUserId: issuerId,
                 fsentryId: entry.id,
                 mode,
-                issuerAppUid: this.#actingAppUid(actor),
+                issuerAppUid: appUid,
                 noAccount: noAccount && {
                     nonce,
                     // Left out, the expiry it has by then stays.
@@ -3497,6 +3551,8 @@ export class ShareService extends PuterService {
             });
             // It changed owner since `entry` was read.
             if (!row) throw notOwnersLink();
+            // Someone else's link got there first, and was left as it is.
+            if (appUid && issuedByApp(row) !== appUid) throw linkNotApps();
             this.#ownerShared(entry.userId);
             // Another session's nonce means that session made this link.
             const isNew = !existing && (!noAccount || row.link_nonce === nonce);
@@ -3530,7 +3586,7 @@ export class ShareService extends PuterService {
                 ...noAccountFields(
                     this.config,
                     row,
-                    this.#maySeeLinkUrl(actor, entry),
+                    this.#maySeeLinkUrl(actor, entry, row),
                 ),
                 isNew,
             };
@@ -3546,11 +3602,119 @@ export class ShareService extends PuterService {
 
     /**
      * Whoever holds the address of a link that needs no account can open it, so
-     * only the owner is shown it: not a `manage` delegate, nor an app or a
-     * scoped token of the owner's.
+     * only the owner is shown it, and the app that made it: not a `manage`
+     * delegate, nor another app or a scoped token of the owner's.
      */
-    #maySeeLinkUrl(actor: Actor, entry: FSEntry | undefined): boolean {
-        return isAccountContext(actor) && entry?.userId === actor.user.id;
+    #maySeeLinkUrl(
+        actor: Actor,
+        entry: FSEntry | undefined,
+        row: { data?: unknown },
+    ): boolean {
+        if (entry?.userId !== actor.user.id) return false;
+        if (isAccountContext(actor)) return true;
+        const appUid = this.#actingAppUid(actor);
+        return (
+            appUid !== null &&
+            !isAccessTokenActor(actor) &&
+            issuedByApp(row) === appUid
+        );
+    }
+
+    /**
+     * Which of these link rows still work as far as their maker goes: the
+     * user's own always do, an app's while it may still make one there.
+     */
+    async #standingLinks<T extends { fsentry_id?: unknown; data?: unknown }>(
+        rows: T[],
+        nodeById: ReadonlyMap<number, FSEntry>,
+    ): Promise<Set<T>> {
+        // One answer per app and folder, since a listing is often one folder.
+        const answers = new Map<string, Promise<boolean>>();
+        const stands = await Promise.all(
+            rows.map((row) => {
+                const appUid = issuedByApp(row);
+                if (!appUid) return true;
+                const entry = nodeById.get(Number(row.fsentry_id));
+                if (!entry) return false;
+                const path = entry.isDir
+                    ? entry.path
+                    : pathPosix.dirname(entry.path);
+                const key = `${appUid}:${entry.userId}:${path}`;
+                const answer =
+                    answers.get(key) ??
+                    appMayLinkAt(this.stores, appUid, {
+                        ownerId: entry.userId,
+                        path,
+                    });
+                answers.set(key, answer);
+                return answer;
+            }),
+        );
+        return new Set(rows.filter((_row, i) => stands[i]));
+    }
+
+    /**
+     * Drop `row` if it is an app's link that stopped working, so the next one
+     * made here gets an address of its own. An app also clears one that has
+     * expired, whoever made it, since it can't write over it. True when it
+     * did.
+     */
+    async #clearStoppedLink(
+        entry: FSEntry,
+        row: Pick<
+            OutboundShareRow,
+            'fsentry_id' | 'data' | 'expires_at'
+        > | null,
+        appUid: string | null,
+    ): Promise<boolean> {
+        if (!row) return false;
+        if (appUid && linkExpired(row)) {
+            await this.stores.share.deleteAnyone(entry.id, entry.uuid, {
+                endedBy: Date.now(),
+            });
+            return true;
+        }
+        const standing = await this.#standingLinks(
+            [row],
+            new Map([[entry.id, entry]]),
+        );
+        if (standing.has(row)) return false;
+        await this.stores.share.deleteAnyone(entry.id, entry.uuid, {
+            appUid: issuedByApp(row),
+        });
+        return true;
+    }
+
+    /** Drop the links `appUid` made for `ownerId` that it could not make now. */
+    async #dropStoppedAppLinks(ownerId: number, appUid: string): Promise<void> {
+        for await (const rows of this.stores.share.linksIssuedByApp(
+            ownerId,
+            appUid,
+        )) {
+            const nodeById = await this.stores.fsEntry.getEntriesByIds(
+                rows.map((row: OutboundShareRow) => Number(row.fsentry_id)),
+            );
+            const standing = await this.#standingLinks(rows, nodeById);
+            const stopped = rows.filter(
+                (row: OutboundShareRow) => !standing.has(row),
+            );
+            await this.stores.share.deleteLinks(stopped, appUid);
+            for (const row of stopped) {
+                const entry = nodeById.get(Number(row.fsentry_id));
+                if (!entry) continue;
+                this.#announceWithdrawn({
+                    entry,
+                    actorUserId: ownerId,
+                    recipient: {
+                        kind: 'anyone',
+                        ...(isNoAccountLink(row)
+                            ? { requireAccount: false as const }
+                            : {}),
+                    },
+                    mode: String(row.mode),
+                });
+            }
+        }
     }
 
     /**
@@ -3576,20 +3740,39 @@ export class ShareService extends PuterService {
     }
 
     /**
-     * Link sharing is the owner's call, on and off alike — the owner in person.
-     * An app acts with its user's authority but this is not access to hand on:
-     * it opens the node to every account, and the app was given reach to one
-     * item, not a say over who else may have it.
+     * Link sharing is the owner's call, on and off alike. An app makes it only
+     * where the owner granted `fs:<folder>:link`, and only to read. That grant
+     * is the app's to use, not to pass on, so its access tokens are refused.
      */
-    #assertOwnsLinkShare(actor: Actor, entry: FSEntry, userId: number): void {
-        if (actor.effectiveApp) {
-            throw new HttpError(
-                403,
-                'An app cannot share with anyone with the link',
-                { legacyCode: 'forbidden' },
-            );
-        }
+    async #assertMayLinkShare(
+        actor: Actor,
+        entry: FSEntry,
+        userId: number,
+        mode: AclMode = 'read',
+    ): Promise<void> {
         if (entry.userId !== userId) throw notOwnersLink();
+        const appUid = this.#actingAppUid(actor);
+        if (appUid) {
+            const refuse = (legacyCode: string) =>
+                new HttpError(
+                    403,
+                    'An app cannot share with anyone with the link',
+                    { legacyCode },
+                );
+            if (isAccessTokenActor(actor)) throw refuse('forbidden');
+            const allowed = await appMayLinkAt(this.stores, appUid, {
+                ownerId: userId,
+                path: entry.path,
+            });
+            if (!allowed) throw refuse('link_permission_required');
+            if (mode !== 'read') {
+                throw new HttpError(
+                    400,
+                    'An app can only give anyone with the link read access',
+                    { legacyCode: 'invalid_mode' },
+                );
+            }
+        }
     }
 
     /** One grant, resolved per member at scan time; one unit of quota. */

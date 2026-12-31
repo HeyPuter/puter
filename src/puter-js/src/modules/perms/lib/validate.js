@@ -26,6 +26,17 @@ export const assertAccess = (accessLevel) => {
 };
 
 /**
+ * @param {unknown} accessLevel
+ * @returns {import('../types.js').PermsFsAccess}
+ */
+export const assertFsAccess = (accessLevel) => {
+    if ( accessLevel !== 'read' && accessLevel !== 'write' && accessLevel !== 'link' ) {
+        throw invalidArgument('access must be `read`, `write` or `link`');
+    }
+    return accessLevel;
+};
+
+/**
  * @param {unknown} folderName
  * @returns {PermsFolderName}
  */

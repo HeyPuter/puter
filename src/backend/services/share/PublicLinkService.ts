@@ -32,6 +32,7 @@ import {
 } from '../../util/publicLinkToken.js';
 import { actorHasSubscription } from '../metering/enforcement.js';
 import { PuterService } from '../types.js';
+import { appMayLinkAt, issuedByApp } from './appLinks.js';
 import { linkExpired } from './noAccountLink.js';
 
 /**
@@ -285,15 +286,18 @@ export class PublicLinkService extends PuterService {
             return null;
         }
         const issuerId = Number(row.issuer_user_id);
-        const [root, owner, teamAllows] = await Promise.all([
-            this.#entry(row.entry_uuid),
+        const entry = this.#entry(row.entry_uuid);
+        const [root, owner, teamAllows, stands] = await Promise.all([
+            entry,
             this.#payingOwner(issuerId),
             teamAllowsPublicAccess(issuerId, this.stores),
+            this.#makerMayStill(row, entry),
         ]);
         if (
             !root ||
             !owner ||
             !teamAllows ||
+            !stands ||
             root.userId !== issuerId ||
             isHidden(root, root)
         ) {
@@ -305,6 +309,21 @@ export class PublicLinkService extends PuterService {
             expiresAt: row.expires_at ?? null,
             nonce: row.link_nonce,
         };
+    }
+
+    /** False for a link made by an app that could not make it now. */
+    async #makerMayStill(
+        row: { data?: unknown },
+        entry: Promise<FSEntry | null>,
+    ): Promise<boolean> {
+        const appUid = issuedByApp(row);
+        if (!appUid) return true;
+        const root = await entry;
+        if (!root) return false;
+        return appMayLinkAt(this.stores, appUid, {
+            ownerId: root.userId,
+            path: root.path,
+        });
     }
 
     /** The owner, unless suspended, gone, or on a plan without link sharing. */

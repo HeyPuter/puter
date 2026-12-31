@@ -7,6 +7,14 @@
  */
 
 /**
+ * What an `'fs'` request can ask for. `'link'` lets the app make read-only
+ * "anyone with the link" shares of a folder and what is in it. It is separate
+ * from the others: reading the files still takes `read`.
+ *
+ * @typedef {PermsAccess | 'link'} PermsFsAccess
+ */
+
+/**
  * A special folder a `'folder'` request can name. Trash and AppData are
  * deliberately absent: nothing should ask for blanket access to either, and
  * another app's AppData is reached through `'appData'` instead.
@@ -56,7 +64,8 @@
  * @property {string} [path] - An absolute path, or one starting with `~/` for
  *   the user's home folder.
  * @property {string} [uid] - The file or folder's uid, instead of `path`.
- * @property {PermsAccess} [access] - Defaults to `'read'`. `write` implies read.
+ * @property {PermsFsAccess} [access] - Defaults to `'read'`. `write` implies
+ *   read. `'link'` is for a folder only.
  * @property {PermsCreateKind} [create] - Create a missing `path` after the user
  *   allows it. Defaults to `true`.
  */

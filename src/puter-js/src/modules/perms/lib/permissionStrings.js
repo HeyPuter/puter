@@ -24,7 +24,7 @@ export const appsPermission = (userUuid, access) =>
 export const subdomainsPermission = (userUuid, access) =>
     `subdomains-of-user:${userUuid}:${access}`;
 
-/** @param {string} pathOrUid @param {PermsAccess} access */
+/** @param {string} pathOrUid @param {import('../types.js').PermsFsAccess} access */
 export const fsPermission = (pathOrUid, access) =>
     `fs:${escapeComponent(pathOrUid)}:${access}`;
 

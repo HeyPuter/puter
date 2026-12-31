@@ -31,10 +31,15 @@ import {
     type AppDataStore,
 } from './appDataScopes.js';
 import { MANAGE_PERM_PREFIX, NOTIFICATIONS_PUSH_PERMISSION } from './consts.js';
-import { FS_ACCESS_MODES, type FsAccessMode } from './fsPathPermission.js';
+import {
+    FS_ACCESS_MODES,
+    FS_LINK_MODE,
+    type FsAccessMode,
+} from './fsPathPermission.js';
 import { PermissionUtil } from './permissionUtil.js';
 
 const ACCESS_LEVELS = ['read', 'write'] as const;
+const FS_GRANT_MODES = [...FS_ACCESS_MODES, FS_LINK_MODE] as const;
 type AccessLevel = (typeof ACCESS_LEVELS)[number];
 
 /**
@@ -43,7 +48,11 @@ type AccessLevel = (typeof ACCESS_LEVELS)[number];
  * apps already request it. `SubdomainDriver` honors `subdomains-of-user`.
  */
 export type AppGrantablePermission =
-    | { family: 'fs'; target: string; mode: FsAccessMode }
+    | {
+          family: 'fs';
+          target: string;
+          mode: FsAccessMode | typeof FS_LINK_MODE;
+      }
     | { family: 'email' }
     | { family: 'apps' | 'subdomains'; access: AccessLevel }
     | {
@@ -134,7 +143,7 @@ export const parseAppGrantablePermission = (
 
     if (head === 'fs') {
         const [, target, mode] = parts;
-        if (parts.length !== 3 || !target || !isOneOf(FS_ACCESS_MODES, mode)) {
+        if (parts.length !== 3 || !target || !isOneOf(FS_GRANT_MODES, mode)) {
             return null;
         }
         if (!target.startsWith('/') && !validateUuid(target)) return null;

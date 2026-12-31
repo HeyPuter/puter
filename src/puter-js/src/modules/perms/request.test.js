@@ -150,6 +150,27 @@ describe('perms request(resource, details)', () => {
         });
     });
 
+    it('asks to make links in a folder, for `fs` alone', async () => {
+        const mod = makeModule({ requestPermission: () => true });
+
+        expect(await request.call(mod, 'fs', {
+            path: '~/Photos',
+            access: 'link',
+            create: 'dir',
+        })).toBe(true);
+        expect(mod.puter.ui.requestPermission).toHaveBeenLastCalledWith({
+            permission: 'fs:/alice/Photos:link',
+            create: 'dir',
+        });
+        for ( const [resource, details] of [
+            ['folder', { name: 'Pictures' }],
+            ['apps', {}],
+        ] ) {
+            await expect(request.call(mod, resource, { ...details, access: 'link' }))
+                .rejects.toMatchObject({ code: 'invalid_argument' });
+        }
+    });
+
     it('escapes a colon in a path so the server splits it back', async () => {
         const mod = makeModule({ requestPermission: () => true });
 

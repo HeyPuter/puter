@@ -743,41 +743,171 @@ describe('ShareStore', () => {
             }
         });
 
-        it('lets a link share lose its app, and never take another one', async () => {
-            const entry = await makeEntry(issuer);
-            const appOf = (row) => {
-                const data =
-                    typeof row.data === 'string'
-                        ? JSON.parse(row.data || '{}')
-                        : (row.data ?? {});
-                return data.issuedByApp ?? null;
-            };
+        describe('links an app made', () => {
+            const NONCE = { nonce: 'n1', replace: true };
+            const link = (entry, issuerAppUid, more = {}) =>
+                store.upsertAnyone({
+                    issuerUserId: issuer.id,
+                    fsentryId: entry.id,
+                    mode: 'read',
+                    issuerAppUid,
+                    ...more,
+                });
+            const appOf = async (entry) =>
+                (await store.getAnyone(entry.id))?.data?.issuedByApp ?? null;
 
-            await store.upsertAnyone({
-                issuerUserId: issuer.id,
-                fsentryId: entry.id,
-                mode: 'read',
-                issuerAppUid: 'app-one',
-            });
-            expect(appOf(await store.getAnyone(entry.id))).toBe('app-one');
+            it('lets the app that made one change it, and no other app', async () => {
+                const entry = await makeEntry(issuer);
+                const made = await link(entry, 'app-one', { noAccount: NONCE });
+                expect(await appOf(entry)).toBe('app-one');
 
-            // The same app again keeps it.
-            await store.upsertAnyone({
-                issuerUserId: issuer.id,
-                fsentryId: entry.id,
-                mode: 'write',
-                issuerAppUid: 'app-one',
-            });
-            expect(appOf(await store.getAnyone(entry.id))).toBe('app-one');
+                const expiresAt = Date.now() + 60_000;
+                expect(
+                    await link(entry, 'app-one', {
+                        noAccount: { nonce: 'n2', replace: true, expiresAt },
+                    }),
+                ).toMatchObject({
+                    uid: made.uid,
+                    link_nonce: 'n2',
+                    expires_at: expiresAt,
+                });
 
-            // A different one does not take it.
-            await store.upsertAnyone({
-                issuerUserId: issuer.id,
-                fsentryId: entry.id,
-                mode: 'read',
-                issuerAppUid: 'app-two',
+                // What comes back is the link as it stands.
+                expect(
+                    await link(entry, 'app-two', {
+                        mode: 'write',
+                        noAccount: { nonce: 'n3', replace: true },
+                    }),
+                ).toMatchObject({
+                    uid: made.uid,
+                    mode: 'read',
+                    link_nonce: 'n2',
+                    expires_at: expiresAt,
+                    data: { issuedByApp: 'app-one' },
+                });
+                expect(await link(entry, 'app-two')).toMatchObject({
+                    link_nonce: 'n2',
+                });
             });
-            expect(appOf(await store.getAnyone(entry.id))).toBeNull();
+
+            it("makes it the user's when the user shares again, and leaves theirs alone", async () => {
+                const entry = await makeEntry(issuer);
+                const made = await link(entry, 'app-one', { noAccount: NONCE });
+                expect(
+                    await link(entry, null, {
+                        noAccount: { nonce: 'n2', replace: false },
+                    }),
+                ).toMatchObject({ uid: made.uid, link_nonce: 'n1', data: {} });
+
+                expect(
+                    await link(entry, 'app-one', {
+                        noAccount: { nonce: 'n3', replace: true },
+                    }),
+                ).toMatchObject({ uid: made.uid, link_nonce: 'n1', data: {} });
+                expect(await appOf(entry)).toBeNull();
+            });
+
+            it('reads an app written under the older key, or none from text that is not JSON', async () => {
+                const entry = await makeEntry(issuer);
+                await link(entry, 'app-one');
+                const setData = (data) =>
+                    server.clients.db.write(
+                        'UPDATE `share` SET `data` = ? WHERE `fsentry_id` = ?',
+                        [data, entry.id],
+                    );
+                await setData(JSON.stringify({ issuerAppUid: 'app-old' }));
+                expect(await store.listAnyoneReaching([entry.uuid])).toEqual([
+                    expect.objectContaining({ appUid: 'app-old' }),
+                ]);
+                expect(
+                    await link(entry, 'app-old', { mode: 'write' }),
+                ).toMatchObject({ mode: 'write' });
+                if (server.clients.db.engineName === 'sqlite') {
+                    await setData('not json');
+                    expect(await link(entry, 'app-old')).toMatchObject({
+                        mode: 'write',
+                    });
+                }
+            });
+
+            it('deletes only one of that app, or one that has expired', async () => {
+                const entry = await makeEntry(issuer);
+                const now = Date.now();
+                await link(entry, 'app-one', {
+                    noAccount: { ...NONCE, expiresAt: now + 60_000 },
+                });
+                const remove = (opts) =>
+                    store.deleteAnyone(entry.id, entry.uuid, opts);
+                expect(await remove({ appUid: 'app-two' })).toBe(false);
+                expect(await remove({ endedBy: now })).toBe(false);
+                expect(await remove({ endedBy: now + 60_000 })).toBe(true);
+
+                await link(entry, 'app-one');
+                // Without an expiry, it never ends.
+                expect(await remove({ endedBy: now + 1e12 })).toBe(false);
+                expect(await remove({ appUid: 'app-one' })).toBe(true);
+
+                await link(entry, null);
+                expect(await remove({ appUid: 'app-one' })).toBe(false);
+                expect(await remove({})).toBe(true);
+            });
+
+            it("sweeps an app's links for one user, except one that became the user's", async () => {
+                const app = `app-${uuidv4()}`;
+                const entries = [];
+                for (let i = 0; i < 3; i++)
+                    entries.push(await makeEntry(issuer));
+                const [first, second, theirs] = entries;
+                await link(first, app);
+                await link(second, app, { noAccount: NONCE });
+                await link(theirs, 'app-other');
+                const elsewhere = await makeEntry(otherIssuer);
+                await store.upsertAnyone({
+                    issuerUserId: otherIssuer.id,
+                    fsentryId: elsewhere.id,
+                    mode: 'read',
+                    issuerAppUid: app,
+                });
+
+                const rows = [];
+                for await (const page of store.linksIssuedByApp(
+                    issuer.id,
+                    app,
+                )) {
+                    rows.push(...page);
+                }
+                expect(rows.map((row) => row.fsentry_id)).toEqual([
+                    first.id,
+                    second.id,
+                ]);
+
+                await link(second, null);
+                await store.deleteLinks(rows, app);
+                expect(await store.getAnyone(first.id)).toBeNull();
+                expect(await store.getAnyone(second.id)).toMatchObject({
+                    link_nonce: null,
+                });
+                expect(await store.getAnyone(theirs.id)).not.toBeNull();
+                expect(await store.getAnyone(elsewhere.id)).not.toBeNull();
+                await store.deleteLinks([], app);
+            });
+
+            it('names the app of an item shared by nothing but its link', async () => {
+                const entry = await makeEntry(issuer);
+                await link(entry, 'app-one');
+                expect(await store.getSharedFsentryIds([entry.id])).toEqual(
+                    new Map([
+                        [
+                            entry.id,
+                            {
+                                fsentry_id: entry.id,
+                                direct: false,
+                                data: { issuedByApp: 'app-one' },
+                            },
+                        ],
+                    ]),
+                );
+            });
         });
 
         it('moves an existing share to a new mode instead of duplicating it', async () => {
@@ -876,6 +1006,9 @@ describe('ShareStore', () => {
 
         // -- the listing flag ------------------------------------------
 
+        const directlyShared = (id) =>
+            new Map([[id, { fsentry_id: id, direct: true, data: {} }]]);
+
         it('reports which entries carry a share, and forgets one that is revoked', async () => {
             const shared = await makeEntry(issuer);
             const untouched = await makeEntry(issuer);
@@ -888,7 +1021,7 @@ describe('ShareStore', () => {
 
             expect(
                 await store.getSharedFsentryIds([shared.id, untouched.id]),
-            ).toEqual(new Map([[shared.id, true]]));
+            ).toEqual(directlyShared(shared.id));
 
             await store.deleteActive({
                 holderUserId: holder.id,
@@ -910,7 +1043,7 @@ describe('ShareStore', () => {
             });
 
             expect(await store.getSharedFsentryIds([entry.id])).toEqual(
-                new Map([[entry.id, true]]),
+                directlyShared(entry.id),
             );
         });
 
@@ -935,8 +1068,11 @@ describe('ShareStore', () => {
                 await store.getSharedFsentryIds([linkOnly.id, both.id]),
             ).toEqual(
                 new Map([
-                    [linkOnly.id, false],
-                    [both.id, true],
+                    [
+                        linkOnly.id,
+                        { fsentry_id: linkOnly.id, direct: false, data: {} },
+                    ],
+                    ...directlyShared(both.id),
                 ]),
             );
         });
@@ -1037,7 +1173,7 @@ describe('ShareStore', () => {
 
             expect(
                 await store.getSharedFsentryIds([...padding, entry.id]),
-            ).toEqual(new Map([[entry.id, true]]));
+            ).toEqual(directlyShared(entry.id));
         });
 
         it('answers an empty request without a query', async () => {

@@ -26,6 +26,7 @@ import {
     assertAccess,
     assertCreateKind,
     assertFolderName,
+    assertFsAccess,
     assertKnownFields,
     assertTeamUid,
     invalidArgument,
@@ -166,7 +167,7 @@ const RESOURCES = Object.assign(Object.create(null), {
             return [
                 fsPermission(
                     await fsTargetOf(details, ctx.whoami),
-                    accessOf(details),
+                    assertFsAccess(details.access ?? 'read'),
                 ),
             ];
         },

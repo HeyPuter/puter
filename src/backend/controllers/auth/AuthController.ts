@@ -135,6 +135,7 @@ import {
 } from '../../services/permission/appDataScopes.js';
 import { parseAppGrantablePermission } from '../../services/permission/appGrantable.js';
 import {
+    FS_LINK_MODE,
     aclAnswerableFsPermission,
     assertCreatablePath,
     isOwnHomePath,
@@ -3934,6 +3935,17 @@ if (window.opener) {
         }
         assertCreatablePath(path, actor.user!.username!);
 
+        // Link shares are allowed by the folder, whatever its name looks like.
+        if (parsed.rest[0] === FS_LINK_MODE) {
+            if (create === 'file') {
+                throw new HttpError(
+                    400,
+                    `Permission cannot be granted to an app: ${permission}`,
+                    { legacyCode: 'permission_not_grantable' },
+                );
+            }
+            return { path, kind: 'dir' };
+        }
         const kind =
             create === true
                 ? fsCreateKindFor(pathPosix.basename(path))
@@ -4046,6 +4058,7 @@ if (window.opener) {
                 // re-runs the identical rewrite and check itself.
                 await this.services.permission.assertUserAppPermissionWritable(
                     req.actor!,
+                    app_uid,
                     entry,
                 );
             }

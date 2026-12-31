@@ -1161,7 +1161,7 @@ describe('ShareService', () => {
                     }),
                 ).rejects.toMatchObject({
                     statusCode: 403,
-                    legacyCode: 'forbidden',
+                    legacyCode: 'link_permission_required',
                 });
             }
             expect(await linkRows(file.id)).toEqual([]);
@@ -1195,7 +1195,7 @@ describe('ShareService', () => {
                 }),
             ).rejects.toMatchObject({
                 statusCode: 403,
-                legacyCode: 'forbidden',
+                legacyCode: 'link_permission_required',
             });
             await expect(
                 runWithContext({ actor: asApp(owner, app) }, () =>
