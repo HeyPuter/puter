@@ -208,6 +208,13 @@ export interface PreparedBatchWriteItem {
     guiMetadata?: WriteGuiMetadata;
 }
 
+/** Storage held in an owner's allowance for bytes that aren't in a row yet. */
+export interface HeldUploadReservation {
+    ownerId: number;
+    sessionId: string;
+    bytes: number;
+}
+
 export interface PreparedBatchWrite {
     userId: number;
     items: PreparedBatchWriteItem[];
@@ -218,6 +225,8 @@ export interface PreparedBatchWrite {
      * set by the allowance check that runs before the uploads.
      */
     storageBudgets?: Map<number, UploadByteBudget>;
+    /** Set by the same check. */
+    reservations?: HeldUploadReservation[];
 }
 
 export interface UploadedBatchWriteItem {

@@ -125,8 +125,10 @@ import type {
     BinaryPayload,
     CompleteWriteRequest,
     CompleteWriteResponse,
+    HeldUploadReservation,
     NormalizedWriteInput,
     PreparedBatchWrite,
+    PreparedBatchWriteItem,
     SignedWriteRequest,
     SignedWriteResponse,
     SignMultipartPartsRequest,
@@ -193,8 +195,8 @@ const RESTORE_MARK = 'puter-restore';
 const RESTORE_RECORDED = 'recorded';
 /** Parts of a large version a restore copies at once: it is copied twice. */
 const RESTORE_PARTS_AT_ONCE = 4;
-/** How long a restore may hold the room it needs. */
-const RESTORE_RESERVATION_SECONDS = 60 * 60;
+/** How long a write, copy or restore done here may hold the room it needs. */
+const STORE_RESERVATION_SECONDS = 60 * 60;
 
 const RESERVED_METADATA_KEYS: readonly string[] = ['objectKey'];
 
@@ -488,17 +490,14 @@ const assertSessionCompletable = (session: PendingUploadSession): void => {
  */
 type PendingUploadBytes = { activeBytes: number; settledBytes: number };
 
-/** Whose allowance a copy draws on, and the override it is judged against. */
-type CopyAllowance = { ownerId: number; max: number | undefined };
-
 /**
- * A storage lease taken for one signed-upload session, ready to release or
- * settle.
+ * Whose allowance a copy draws on, the override it is judged against, and the
+ * bytes it holds there.
  */
-type HeldUploadReservation = {
+type CopyAllowance = {
     ownerId: number;
-    sessionId: string;
-    bytes: number;
+    max: number | undefined;
+    reserved: number;
 };
 
 /**
@@ -516,6 +515,8 @@ type BatchCompletionProbeItem = {
 type UploadReservationClaim = {
     sessionId: string;
     path: string;
+    /** Whose storage it draws on, where the caller has looked that up. */
+    ownerId?: number;
     incomingSize: number;
     existingSize: number;
     expiresInSeconds: number;
@@ -1521,7 +1522,8 @@ export class FSService extends PuterService {
         const { activeBytes, settledBytes } = resolvedPending;
         const fastProjected = fast.curr + activeBytes + settledBytes + delta;
         if (!(fastProjected > fastMax)) {
-            return fastMax - fastProjected;
+            // Settled bytes are usually in the usage read here already.
+            return fastMax - fastProjected + settledBytes;
         }
         if (settledBytes === 0) {
             throw storageLimitError();
@@ -1590,34 +1592,42 @@ export class FSService extends PuterService {
     }
 
     /**
-     * Reserve storage for a batch of about-to-be-signed uploads, one owner at a
+     * Reserve storage for a batch of about-to-be-stored files, one owner at a
      * time so each owner's leases serialize through its own cache key rather
      * than racing on separate reads. Returns every lease actually taken, so the
-     * caller can settle or release them later; on any failure, everything taken
-     * so far is released before the error propagates.
+     * caller can settle or release them later, and the bytes each owner has
+     * left; on any failure, everything taken so far is released before the
+     * error propagates.
      */
     async #reserveUploadStorage(
         actingUserId: number,
         claims: UploadReservationClaim[],
         storageAllowanceMax?: number,
-    ): Promise<HeldUploadReservation[]> {
+    ): Promise<{
+        held: HeldUploadReservation[];
+        headroomByOwner: Map<number, number>;
+    }> {
+        const held: HeldUploadReservation[] = [];
+        const headroomByOwner = new Map<number, number>();
         if (claims.length === 0) {
-            return [];
+            return { held, headroomByOwner };
         }
 
         const owners = await this.#storageOwnersOf(
-            claims.map((claim) => claim.path),
+            claims
+                .filter((claim) => claim.ownerId === undefined)
+                .map((claim) => claim.path),
             actingUserId,
         );
         const claimsByOwner = new Map<number, UploadReservationClaim[]>();
         for (const claim of claims) {
-            const owner = owners.get(claim.path) ?? actingUserId;
+            const owner =
+                claim.ownerId ?? owners.get(claim.path) ?? actingUserId;
             const ownerClaims = claimsByOwner.get(owner) ?? [];
             ownerClaims.push(claim);
             claimsByOwner.set(owner, ownerClaims);
         }
 
-        const held: HeldUploadReservation[] = [];
         try {
             for (const [owner, ownerClaims] of claimsByOwner) {
                 const override = this.#allowanceOverrideFor(
@@ -1626,6 +1636,7 @@ export class FSService extends PuterService {
                     storageAllowanceMax,
                 );
                 if (override === UNLIMITED_STORAGE_ALLOWANCE) {
+                    headroomByOwner.set(owner, Infinity);
                     continue;
                 }
 
@@ -1690,6 +1701,7 @@ export class FSService extends PuterService {
                     override,
                     pending,
                 );
+                headroomByOwner.set(owner, headroom);
                 if (headroom === Infinity && ownerHeld.length > 0) {
                     // Nothing to guard for this owner — give the leases back
                     // rather than holding bytes no check will ever read.
@@ -1705,7 +1717,7 @@ export class FSService extends PuterService {
             throw error;
         }
 
-        return held;
+        return { held, headroomByOwner };
     }
 
     #groupReservationsByOwner(
@@ -2335,7 +2347,13 @@ export class FSService extends PuterService {
                 },
             ];
         });
-        await this.#deleteFailedUploads(uploads, rowsMayExist);
+        try {
+            await this.#deleteFailedUploads(uploads, rowsMayExist);
+        } finally {
+            await this.#settleUploadReservations(
+                preparedBatch.reservations ?? [],
+            );
+        }
     }
 
     /**
@@ -2626,66 +2644,58 @@ export class FSService extends PuterService {
             return;
         }
 
-        const uploadedItemMap = new Map<number, UploadedBatchWriteItem>();
-        if (uploadedItems) {
-            for (const uploadedItem of uploadedItems) {
-                uploadedItemMap.set(uploadedItem.index, uploadedItem);
-            }
-        }
+        const { reservations = [], userId } = preparedBatch;
+        const uploadedSizes = new Map(
+            uploadedItems?.map((item) => [item.index, item.uploadedSize]),
+        );
+        const sizeOf = (item: PreparedBatchWriteItem) =>
+            uploadedSizes.get(item.index) ?? item.normalizedInput.size;
+        // Once reserved, only what came in past its declared size is new.
+        const items = preparedBatch.reservations
+            ? preparedBatch.items.filter(
+                  (item) => sizeOf(item) > item.normalizedInput.size,
+              )
+            : preparedBatch.items;
+        if (items.length === 0) return;
 
         // One batch can straddle two trees, and each owner pays for its own.
-        const owners = await this.#storageOwnersOf(
-            preparedBatch.items.map((item) => item.normalizedInput.path),
-            preparedBatch.userId,
+        const [owners, freed] = await Promise.all([
+            this.#storageOwnersOf(
+                items.map((item) => item.normalizedInput.path),
+                userId,
+            ),
+            this.#freedByOverwrites(items.map((item) => item.existingEntry)),
+        ]);
+        const ownerOf = (item: PreparedBatchWriteItem) =>
+            owners.get(item.normalizedInput.path) ?? userId;
+        const { held, headroomByOwner } = await this.#reserveUploadStorage(
+            userId,
+            items.map((item, i) => ({
+                sessionId: uuidv4(),
+                path: item.normalizedInput.path,
+                ownerId: ownerOf(item),
+                incomingSize: sizeOf(item),
+                existingSize: preparedBatch.reservations
+                    ? Math.max(freed[i]!, item.normalizedInput.size)
+                    : freed[i]!,
+                expiresInSeconds: STORE_RESERVATION_SECONDS,
+            })),
+            storageAllowanceMaxOverride ?? preparedBatch.storageAllowanceMax,
         );
-        const sizeChangesByOwner = new Map<
-            number,
-            Array<{ incomingSize: number; existingSize: number }>
-        >();
-        const freed = await this.#freedByOverwrites(
-            preparedBatch.items.map((item) => item.existingEntry),
-        );
-        for (const [i, item] of preparedBatch.items.entries()) {
-            const uploadedItem = uploadedItemMap.get(item.index);
-            const owner =
-                owners.get(item.normalizedInput.path) ?? preparedBatch.userId;
-            const sizeChanges = sizeChangesByOwner.get(owner) ?? [];
-            sizeChanges.push({
-                incomingSize: uploadedItem
-                    ? uploadedItem.uploadedSize
-                    : item.normalizedInput.size,
-                existingSize: freed[i]!,
-            });
-            sizeChangesByOwner.set(owner, sizeChanges);
-        }
-
-        const storageAllowanceMax =
-            storageAllowanceMaxOverride ?? preparedBatch.storageAllowanceMax;
-        const budgetByOwner = new Map<number, UploadByteBudget>();
-        for (const [owner, sizeChanges] of sizeChangesByOwner) {
-            const headroom = await this.#assertStorageAllowanceForBatch(
-                owner,
-                sizeChanges,
-                this.#allowanceOverrideFor(
-                    owner,
-                    preparedBatch.userId,
-                    storageAllowanceMax,
-                ),
-            );
-            budgetByOwner.set(owner, {
-                remaining: headroom,
-                overflow: storageLimitError,
-            });
-        }
+        preparedBatch.reservations = [...reservations, ...held];
         // Checked before the uploads: what the owner has left caps them.
         if (!uploadedItems) {
+            const budgetByOwner = new Map<number, UploadByteBudget>();
+            for (const [owner, remaining] of headroomByOwner) {
+                budgetByOwner.set(owner, {
+                    remaining,
+                    overflow: storageLimitError,
+                });
+            }
             preparedBatch.storageBudgets = new Map(
-                preparedBatch.items.map((item) => [
+                items.map((item) => [
                     item.index,
-                    budgetByOwner.get(
-                        owners.get(item.normalizedInput.path) ??
-                            preparedBatch.userId,
-                    )!,
+                    budgetByOwner.get(ownerOf(item))!,
                 ]),
             );
         }
@@ -2801,6 +2811,9 @@ export class FSService extends PuterService {
 
             rowsMayExist = true;
             const fsEntries = await this.#createUploadedEntries(createItems);
+            await this.#settleUploadReservations(
+                preparedBatch.reservations ?? [],
+            );
             return preparedBatch.items.map((item, index) => {
                 const fsEntry = fsEntries[index];
                 if (!fsEntry) {
@@ -2902,7 +2915,7 @@ export class FSService extends PuterService {
 
         // Reserve before creating any parent, so an over-quota start writes
         // nothing.
-        const reservedLeases = await this.#reserveUploadStorage(
+        const { held: reservedLeases } = await this.#reserveUploadStorage(
             userId,
             [
                 {
@@ -3146,7 +3159,7 @@ export class FSService extends PuterService {
 
         // Reserve before creating any directory, so an over-quota batch writes
         // nothing. A directory-only batch has no claims and reserves nothing.
-        const reservedLeases = await this.#reserveUploadStorage(
+        const { held: reservedLeases } = await this.#reserveUploadStorage(
             userId,
             claims,
             storageAllowanceMax,
@@ -4713,6 +4726,30 @@ export class FSService extends PuterService {
         storageAllowanceMax?: number,
         homeRegion?: string,
     ): Promise<WriteResponse> {
+        const held: HeldUploadReservation[] = [];
+        try {
+            return await this.#writeHolding(
+                held,
+                userId,
+                writeRequest,
+                uploadTracker,
+                storageAllowanceMax,
+                homeRegion,
+            );
+        } finally {
+            await this.#settleUploadReservations(held);
+        }
+    }
+
+    /** {@link write}, adding the storage it reserves to `held`. */
+    async #writeHolding(
+        held: HeldUploadReservation[],
+        userId: number,
+        writeRequest: WriteRequest,
+        uploadTracker?: UploadProgressTrackerLike,
+        storageAllowanceMax?: number,
+        homeRegion?: string,
+    ): Promise<WriteResponse> {
         // Server-only, and a positional argument for that reason: the
         // controllers build `writeRequest` out of the parsed request body, so a
         // field there would let a caller choose its own bucket.
@@ -4742,19 +4779,26 @@ export class FSService extends PuterService {
         normalizedInput.thumbnail = null;
 
         const [existingSize] = await this.#freedByOverwrites([existingEntry]);
-        const ownerAllowanceMax = this.#allowanceOverrideFor(
-            storageOwner,
-            userId,
-            storageAllowanceMax,
-        );
-        const headroom = await this.#assertStorageAllowance(
-            storageOwner,
-            normalizedInput.size,
-            existingSize,
-            ownerAllowanceMax,
-        );
+        const reserve = async (incomingSize: number, coveredSize: number) => {
+            const reserved = await this.#reserveUploadStorage(
+                userId,
+                [
+                    {
+                        sessionId: uuidv4(),
+                        path: normalizedInput.path,
+                        ownerId: storageOwner,
+                        incomingSize,
+                        existingSize: coveredSize,
+                        expiresInSeconds: STORE_RESERVATION_SECONDS,
+                    },
+                ],
+                storageAllowanceMax,
+            );
+            held.push(...reserved.held);
+            return reserved.headroomByOwner.get(storageOwner)!;
+        };
         const storageBudget: UploadByteBudget = {
-            remaining: headroom,
+            remaining: await reserve(normalizedInput.size, existingSize!),
             overflow: storageLimitError,
         };
 
@@ -4798,11 +4842,9 @@ export class FSService extends PuterService {
                 }
             }
             if (uploadedSize > normalizedInput.size) {
-                await this.#assertStorageAllowance(
-                    storageOwner,
+                await reserve(
                     uploadedSize,
-                    existingSize,
-                    ownerAllowanceMax,
+                    Math.max(existingSize!, normalizedInput.size),
                 );
             }
             normalizedInput.size = uploadedSize;
@@ -4877,7 +4919,7 @@ export class FSService extends PuterService {
         // Some stores refuse to copy an object onto its own key.
         const stagingKey = uuidv4();
         const [existingSize] = await this.#freedByOverwrites([entry]);
-        const reserved = await this.#reserveUploadStorage(
+        const { held: reserved } = await this.#reserveUploadStorage(
             userId,
             [
                 {
@@ -4885,7 +4927,7 @@ export class FSService extends PuterService {
                     path: entry.path,
                     incomingSize: version.size,
                     existingSize: existingSize!,
-                    expiresInSeconds: RESTORE_RESERVATION_SECONDS,
+                    expiresInSeconds: STORE_RESERVATION_SECONDS,
                 },
             ],
             storageAllowanceMax,
@@ -5341,7 +5383,7 @@ export class FSService extends PuterService {
                 limit: FSService.LISTING_PAGE_SIZE,
                 cursor,
             });
-            yield page.entries;
+            yield await this.#withoutClosedAppData(page.entries);
             cursor = page.cursor;
         } while (cursor);
     }
@@ -7491,7 +7533,8 @@ export class FSService extends PuterService {
         if (isAppDataFolderPath(targetPath))
             this.#assertAppDataStays(targetPath);
         await this.#assertCreatesNoForeignAppData(targetPath);
-        const copy = () => this.#copyOnto(userId, input, name);
+        const held: HeldUploadReservation[] = [];
+        const copy = () => this.#copyOnto(userId, input, name, held);
         try {
             if (!source.isDir || !input.overwrite) return await copy();
             // Two overwriting directory copies onto one path would each
@@ -7526,14 +7569,20 @@ export class FSService extends PuterService {
                 );
             }
             throw err;
+        } finally {
+            await this.#settleUploadReservations(held);
         }
     }
 
-    /** {@link copy} once its input is checked and the destination is held. */
+    /**
+     * {@link copy} once its input is checked and the destination is held. Adds
+     * the storage it reserves to `held`.
+     */
     async #copyOnto(
         userId: number,
         input: Parameters<FSService['copy']>[1],
         requestedName: string,
+        held: HeldUploadReservation[],
     ): Promise<FSEntry> {
         const { source, destinationParent } = input;
         let name = requestedName;
@@ -7569,7 +7618,7 @@ export class FSService extends PuterService {
         }
 
         // A copy duplicates the bytes for real, so it costs the same against
-        // the allowance as writing them. Check before the overwrite below
+        // the allowance as writing them. Reserve before the overwrite below
         // removes anything, and credit what that removal frees.
         const allowance: CopyAllowance = {
             ownerId: destinationParent.userId,
@@ -7578,18 +7627,30 @@ export class FSService extends PuterService {
                 userId,
                 input.storageAllowanceMax,
             ),
+            reserved: 0,
         };
-        await this.#assertStorageAllowance(
-            allowance.ownerId,
-            sourceTotals.size,
-            collision && replacesCollision
-                ? await this.#entryStorageSizeWithVersions(
-                      collision,
-                      allowance.ownerId,
-                  )
-                : 0,
-            allowance.max,
+        const reserved = await this.#reserveUploadStorage(
+            userId,
+            [
+                {
+                    sessionId: uuidv4(),
+                    path: targetPath,
+                    ownerId: allowance.ownerId,
+                    incomingSize: sourceTotals.size,
+                    existingSize:
+                        collision && replacesCollision
+                            ? await this.#entryStorageSizeWithVersions(
+                                  collision,
+                                  allowance.ownerId,
+                              )
+                            : 0,
+                    expiresInSeconds: STORE_RESERVATION_SECONDS,
+                },
+            ],
+            input.storageAllowanceMax,
         );
+        held.push(...reserved.held);
+        allowance.reserved = reserved.held[0]?.bytes ?? 0;
 
         if (collision) {
             if (replacesCollision) {
@@ -7893,7 +7954,8 @@ export class FSService extends PuterService {
     /**
      * The size a just-copied object really has. The source row can predate an
      * overwrite whose bytes CopyObject picked up, so record what was copied and
-     * charge any excess; a copy that no longer fits is deleted and refused.
+     * charge any excess over what the copy reserved; a copy that no longer fits
+     * is deleted and refused.
      */
     async #settleCopiedSize(
         source: FSEntry,
@@ -7911,7 +7973,7 @@ export class FSService extends PuterService {
             await this.#assertStorageAllowance(
                 allowance.ownerId,
                 copiedSize,
-                0,
+                Math.min(recordedSize, allowance.reserved),
                 allowance.max,
             );
         } catch (error) {

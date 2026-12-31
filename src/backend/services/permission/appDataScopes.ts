@@ -212,8 +212,9 @@ type AppLookup = {
 
 /**
  * Lowercased uids of the apps, other than `ownAppUid`, whose AppData holds one
- * of `paths` and that keep it closed. Reads nothing unless a path is in another
- * app's AppData.
+ * of `paths` and that keep it closed. What an app that no longer exists left
+ * behind is closed too. Reads nothing unless a path is in another app's
+ * AppData.
  */
 export const closedAppDataOwners = async (
     apps: AppLookup,
@@ -228,11 +229,10 @@ export const closedAppDataOwners = async (
     }
     if (owners.size === 0) return owners;
     const rows = await apps.getByUids([...owners]);
-    return new Set(
-        [...rows.values()]
-            .filter((app) => !appDataSharingAllowed(app))
-            .map((app) => app.uid.toLowerCase()),
-    );
+    for (const app of rows.values()) {
+        if (appDataSharingAllowed(app)) owners.delete(app.uid.toLowerCase());
+    }
+    return owners;
 };
 
 const APP_DATA_PAGE_SIZE = 1000;

@@ -2147,6 +2147,32 @@ describe('ACLService.setUserUser (integration)', () => {
                 ).toBe(true);
             });
 
+            it('stays closed once that app is deleted', async () => {
+                const user = await makeUser();
+                const closed = await makeApp(user.user.id!, {
+                    metadata: JSON.stringify({ share_app_data: false }),
+                });
+                const root = await seedAppData(user, closed.uid);
+                const inner = acl.fsDescriptor(`${root}/inner`);
+                const home = `/${user.user.username}`;
+                const readers = [];
+                for (const target of [root, `${home}/AppData`, home]) {
+                    const reader = await makeApp(user.user.id!);
+                    await grantTo(user, reader, `fs:${target}:read`);
+                    readers.push(reader);
+                }
+
+                const row = await server.stores.app.getByUid(closed.uid);
+                await server.stores.app.delete(row!.id);
+
+                for (const reader of readers) {
+                    expect(
+                        await acl.check(asApp(user, reader), inner, 'read'),
+                    ).toBe(false);
+                }
+                expect(await acl.check(user, inner, 'write')).toBe(true);
+            });
+
             it('stays closed to an app granted the home or AppData of a user who shared them', async () => {
                 const issuer = await makeUser();
                 const holder = await makeUser();
