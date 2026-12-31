@@ -8461,6 +8461,32 @@ describe('FSService — cross-app AppData access', () => {
             await expect(
                 asCalendar(() => fs.touch(owner.userId, { path: target })),
             ).rejects.toMatchObject({ statusCode: 403 });
+            const directory = {
+                directory: true,
+                fileMetadata: {
+                    path: target,
+                    size: 0,
+                    createMissingParents: true,
+                },
+            };
+            await expect(
+                asCalendar(() => fs.startUrlWrite(owner.userId, directory)),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            const sibling = `${owner.home}/Documents/batch-${uuidv4()}`;
+            await expect(
+                asCalendar(() =>
+                    fs.batchStartUrlWrites(owner.userId, [
+                        {
+                            directory: true,
+                            fileMetadata: { path: sibling, size: 0 },
+                        },
+                        directory,
+                    ]),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+            expect(
+                await server.stores.fsEntry.getEntryByPath(sibling),
+            ).toBeFalsy();
             await expect(
                 asCalendar(() =>
                     fs.mkshortcut(owner.userId, {
@@ -8505,6 +8531,87 @@ describe('FSService — cross-app AppData access', () => {
             expect(
                 await entryAt(owner, `/AppData/${contacts.uid}/state.json`),
             ).toBeTruthy();
+        });
+
+        describe('with only its own data there', () => {
+            let folder: FSEntry;
+
+            beforeEach(async () => {
+                for (const uid of [closedUid, contacts.uid]) {
+                    await fs.remove(owner.userId, {
+                        entry: (await entryAt(owner, `/AppData/${uid}`))!,
+                        recursive: true,
+                    });
+                }
+                await seedAppData(calendar.uid, 'own.json');
+                folder = await fs.mkdir(owner.userId, {
+                    path: `${owner.home}/stand-in`,
+                });
+                await fs.mkdir(owner.userId, {
+                    path: `${folder.path}/${closedUid}`,
+                });
+            });
+
+            it('refuses an app moving or renaming it', async () => {
+                await expect(
+                    asCalendar(() => fs.rename(owner.userId, appData, 'old')),
+                ).rejects.toMatchObject({ statusCode: 403 });
+                await expect(
+                    asCalendar(() =>
+                        fs.move(owner.userId, {
+                            source: appData,
+                            destinationParent: desktop,
+                        }),
+                    ),
+                ).rejects.toMatchObject({ statusCode: 403 });
+                expect((await entryAt(owner, '/AppData'))?.uuid).toBe(
+                    appData.uuid,
+                );
+            });
+
+            it('refuses an app putting another folder in its place', async () => {
+                const home = (await entryAt(owner, ''))!;
+                await asCalendar(() =>
+                    fs.remove(owner.userId, {
+                        entry: appData,
+                        recursive: true,
+                    }),
+                );
+                for (const name of ['AppData', 'appdata']) {
+                    const into = {
+                        source: folder,
+                        destinationParent: home,
+                        newName: name,
+                    };
+                    for (const place of [
+                        () => fs.rename(owner.userId, folder, name),
+                        () => fs.move(owner.userId, into),
+                        () => fs.copy(owner.userId, into),
+                    ]) {
+                        await expect(asCalendar(place)).rejects.toMatchObject({
+                            statusCode: 403,
+                        });
+                    }
+                }
+                expect(await entryAt(owner, '/AppData')).toBeFalsy();
+
+                // A new, empty one holds nobody's folder.
+                await asCalendar(() =>
+                    fs.mkdir(owner.userId, { path: `${owner.home}/AppData` }),
+                );
+                expect(await entryAt(owner, '/AppData')).toBeTruthy();
+            });
+
+            it('lets the user do both', async () => {
+                const actor = makeActor({ user: owner.actor.user });
+                const asOwner = <T>(fn: () => T | Promise<T>) =>
+                    runWithContext({ actor }, fn);
+                await asOwner(() => fs.rename(owner.userId, appData, 'old'));
+                await asOwner(() => fs.rename(owner.userId, folder, 'AppData'));
+                expect((await entryAt(owner, '/AppData'))?.uuid).toBe(
+                    folder.uuid,
+                );
+            });
         });
 
         it('counts a folder in it that the replica has not seen yet', async () => {
