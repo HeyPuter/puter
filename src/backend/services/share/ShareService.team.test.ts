@@ -532,6 +532,13 @@ describe('ShareService: sharing with a team', () => {
         );
         expect(await canRead(member.actor, appData.path)).toBe(true);
 
+        // A folder named like an app that doesn't exist withdraws nothing.
+        const revoke = vi.spyOn(server.services.share, 'revokeSharedByMe');
+        await provisionAppData({ uid: `app-${uuidv4()}` });
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(revoke).not.toHaveBeenCalled();
+        revoke.mockRestore();
+
         const root = await provisionAppData(
             (await makeApp({ share_app_data: false }))!,
         );

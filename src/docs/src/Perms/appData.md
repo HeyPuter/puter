@@ -74,7 +74,7 @@ To keep *all* of your app's data out of this feature, set `share_app_data` to `f
 
 Granted access is scoped to the user who granted it, and only to the two stores above — it does not extend to that app's source, settings, or anything outside their per-user data.
 
-Access ends automatically when the target app is deleted. Grants are also withdrawn if the app is later re-created under the same identifier, so a new owner of that identifier does not inherit consent the user gave its predecessor.
+Access ends automatically when the target app is deleted, and the AppData folder it leaves behind is closed to every other app, whatever the user granted. Grants are also withdrawn if the app is later re-created under the same identifier, so a new owner of that identifier does not inherit consent the user gave its predecessor.
 
 ## Examples
 

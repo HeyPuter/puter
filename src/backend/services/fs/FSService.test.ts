@@ -1133,6 +1133,161 @@ describe('FSService storage allowance', () => {
         expect(error.legacyCode).toBe('storage_limit_reached');
     });
 
+    it('admits only as many simultaneous writes as fit', async () => {
+        const user = await quotaUser(100);
+        for (const declared of [40, 0]) {
+            const results = await Promise.allSettled(
+                Array.from({ length: 6 }, (_, i) =>
+                    limitedFs.write(user.userId, {
+                        fileMetadata: {
+                            path: `${user.home}/Documents/at-once-${declared}-${i}.txt`,
+                            size: declared,
+                        },
+                        // Undeclared, it is only known once it was read.
+                        fileContent: Readable.from([Buffer.alloc(40, 'x')]),
+                    }),
+                ),
+            );
+            const stored = results.flatMap((result) =>
+                result.status === 'fulfilled' ? [result.value.fsEntry] : [],
+            );
+            expect(stored.length).toBeGreaterThan(0);
+            expect(stored.length).toBeLessThanOrEqual(2);
+            for (const result of results) {
+                if (result.status === 'fulfilled') continue;
+                expect(result.reason).toMatchObject({
+                    statusCode: 413,
+                    legacyCode: 'storage_limit_reached',
+                });
+            }
+
+            for (const entry of stored) {
+                await limitedFs.remove(user.userId, { entry });
+            }
+            await clearUploadReservations(limitedServer, user.userId);
+        }
+    });
+
+    it('stops holding what a failed write reserved', async () => {
+        const user = await quotaUser(64);
+        const path = `${user.home}/Documents/failed.txt`;
+        const outstanding = () =>
+            limitedServer.stores.uploadReservation.outstanding(user.userId);
+
+        const error = await caught(() =>
+            limitedFs.write(user.userId, {
+                fileMetadata: { path, size: 40 },
+                fileContent: 'x'.repeat(40),
+                beforeCommit: async () => {
+                    await expect(outstanding()).resolves.toEqual({
+                        activeBytes: 40,
+                        settledBytes: 0,
+                    });
+                    throw new HttpError(403, 'No longer allowed');
+                },
+            }),
+        );
+        expect(error.statusCode).toBe(403);
+        await expect(outstanding()).resolves.toMatchObject({ activeBytes: 0 });
+
+        // Longer than declared, so it is refused before any of it is stored.
+        await expect(
+            limitedFs.write(user.userId, {
+                fileMetadata: { path, size: 40 },
+                fileContent: 'x'.repeat(65),
+            }),
+        ).rejects.toMatchObject({ statusCode: 413 });
+        await expect(outstanding()).resolves.toMatchObject({ activeBytes: 0 });
+
+        await expect(
+            user.write('fits.txt', 'x'.repeat(64)),
+        ).resolves.toMatchObject({ wasOverwrite: false });
+    });
+
+    it('holds what an admitted batch declared until it ends', async () => {
+        const user = await quotaUser(100);
+        const admit = async (name: string) => {
+            const prepared = await limitedFs.prepareBatchWrites(
+                user.userId,
+                ['a', 'b'].map((part) => ({
+                    fileMetadata: {
+                        path: `${user.home}/Documents/${name}-${part}.txt`,
+                        size: 20,
+                    },
+                })),
+            );
+            await limitedFs.assertStorageAllowanceForPreparedBatch(prepared);
+            return prepared;
+        };
+        const upload = (
+            preparedBatch: Awaited<ReturnType<typeof admit>>,
+            itemIndex: number,
+        ) =>
+            limitedFs.uploadPreparedBatchItem({
+                preparedBatch,
+                itemIndex,
+                fileContent: 'x'.repeat(20),
+            });
+        const refused = { statusCode: 413 };
+
+        const first = await admit('first');
+        const second = await admit('second');
+        await expect(admit('third')).rejects.toMatchObject(refused);
+
+        // One that failed makes room; one that was stored doesn't.
+        await limitedFs.cleanupPreparedBatchUploads(second, []);
+        await limitedFs.finalizePreparedBatchWrites(first, [
+            await upload(first, 0),
+            await upload(first, 1),
+        ]);
+        await admit('fourth');
+        await expect(admit('fifth')).rejects.toMatchObject(refused);
+    });
+
+    it('admits only as many simultaneous copies as fit', async () => {
+        const user = await quotaUser(100);
+        const { fsEntry: source } = await user.write('src.txt', 'x'.repeat(30));
+        const documents = (await limitedServer.stores.fsEntry.getEntryByPath(
+            `${user.home}/Documents`,
+        ))!;
+        await Promise.allSettled(
+            Array.from({ length: 6 }, (_, i) =>
+                limitedFs.copy(user.userId, {
+                    source,
+                    destinationParent: documents,
+                    newName: `copy-${i}.txt`,
+                }),
+            ),
+        );
+        const { curr } = await limitedFs.getUsersStorageAllowance(user.userId);
+        expect(curr).toBeGreaterThan(30);
+        expect(curr).toBeLessThanOrEqual(100);
+        await expect(
+            limitedServer.stores.uploadReservation.outstanding(user.userId),
+        ).resolves.toMatchObject({ activeBytes: 0 });
+    });
+
+    it('takes what the overwritten file frees off the bytes past the declared size', async () => {
+        const user = await quotaUser(64);
+        await user.write('grown.txt', 'x'.repeat(40));
+        const overwrite = (size: number, body: string) =>
+            limitedFs.write(user.userId, {
+                fileMetadata: {
+                    path: `${user.home}/Documents/grown.txt`,
+                    size,
+                    overwrite: true,
+                },
+                fileContent: Readable.from([Buffer.from(body)]),
+            });
+
+        await expect(overwrite(0, 'y'.repeat(64))).resolves.toMatchObject({
+            wasOverwrite: true,
+        });
+        await expect(overwrite(0, 'z'.repeat(65))).rejects.toMatchObject({
+            statusCode: 413,
+        });
+    });
+
     it('lets a per-request override raise the ceiling', async () => {
         const user = await quotaUser(64);
         await expect(
@@ -1279,7 +1434,7 @@ describe('FSService storage allowance', () => {
         const existing = (await user.write('kept.txt', 'old')).fsEntry;
 
         const prepared = await limitedFs.prepareBatchWrites(user.userId, [
-            { fileMetadata: { path, size: 40, overwrite: true } },
+            { fileMetadata: { path, size: 0, overwrite: true } },
         ]);
         await limitedFs.assertStorageAllowanceForPreparedBatch(prepared);
         const uploaded = await limitedFs.uploadPreparedBatchItem({
@@ -1751,7 +1906,7 @@ describe('FSService storage allowance', () => {
 
         await expect(
             limitedServer.stores.uploadReservation.outstanding(user.userId),
-        ).resolves.toEqual({ activeBytes: 0, settledBytes: 0 });
+        ).resolves.toEqual({ activeBytes: 0, settledBytes: 4 });
     });
 
     it('leaves the file alone when a session signed before staging aborts', async () => {
@@ -1867,7 +2022,7 @@ describe('FSService storage allowance', () => {
         ).resolves.toBeNull();
         await expect(
             limitedServer.stores.uploadReservation.outstanding(user.userId),
-        ).resolves.toEqual({ activeBytes: 0, settledBytes: 0 });
+        ).resolves.toEqual({ activeBytes: 0, settledBytes: 64 });
     });
 
     it('refuses an over-quota signed start before creating its parents', async () => {
@@ -8356,6 +8511,7 @@ describe('FSService — cross-app AppData access', () => {
         let appData: FSEntry;
         let desktop: FSEntry;
         let closedUid: string;
+        let closedId: number;
         let closedFile: FSEntry;
 
         beforeEach(async () => {
@@ -8363,6 +8519,7 @@ describe('FSService — cross-app AppData access', () => {
                 metadata: JSON.stringify({ share_app_data: false }),
             });
             closedUid = closed.uid;
+            closedId = closed.id;
             closedFile = await seedAppData(closed.uid);
             appData = (await entryAt(owner, '/AppData'))!;
             desktop = (await entryAt(owner, '/Desktop'))!;
@@ -8394,6 +8551,35 @@ describe('FSService — cross-app AppData access', () => {
                     fs.copy(owner.userId, {
                         source: home,
                         destinationParent: elsewhere,
+                    }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 403 });
+        });
+
+        it("keeps a closed app's folder out of what an app lists, deleted or not", async () => {
+            const listed = async () => {
+                const uids: string[] = [];
+                for await (const page of fs.listDirectoryPages(appData.uuid))
+                    uids.push(...page.map((entry) => entry.name));
+                return uids;
+            };
+            const page = async () =>
+                (await fs.listDirectory(appData.uuid)).map(({ name }) => name);
+            for (const deleted of [false, true]) {
+                if (deleted) await server.stores.app.delete(closedId);
+                for (const list of [listed, page]) {
+                    const names = await asCalendar(list);
+                    expect(names).toContain(contacts.uid);
+                    expect(names).not.toContain(closedUid);
+                    expect(await list()).toContain(closedUid);
+                }
+            }
+            await expect(
+                asCalendar(() =>
+                    fs.copy(owner.userId, {
+                        source: appData,
+                        destinationParent: desktop,
+                        newName: 'grab',
                     }),
                 ),
             ).rejects.toMatchObject({ statusCode: 403 });
