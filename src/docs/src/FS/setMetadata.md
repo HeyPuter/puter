@@ -6,8 +6,6 @@ platforms: [websites, apps, nodejs, workers]
 
 This method sets metadata, such as a title or tags, on one or more files and folders.
 
-> **Availability.** This method is on for some accounts only. Where it's off, it rejects with `not_enabled`.
-
 Any file or folder can hold any field, so there is nothing to declare first. A folder's values are its own and don't apply to what is inside it.
 
 You need write access to each file. Metadata is stored by Puter next to the file, so setting it does not change the file's contents. A downloaded original still contains whatever metadata is inside the file, including values you changed or cleared here.
@@ -64,7 +62,7 @@ For an array, the `Promise` resolves to an array with one object per file. A fil
 
 ## Errors
 
-The promise rejects with `{ message, code }` when the one file you named couldn't be changed, or when the call itself isn't valid. In an array call, `invalid_metadata` for a standard field's type, `metadata_too_large`, `subject_does_not_exist`, `forbidden`, `conflict` and `not_enabled` can apply to single items.
+The promise rejects with `{ message, code }` when the one file you named couldn't be changed, or when the call itself isn't valid. In an array call, `invalid_metadata` for a standard field's type, `metadata_too_large`, `subject_does_not_exist`, `forbidden` and `conflict` can apply to single items.
 
 | `code` | Meaning |
 | --- | --- |
@@ -78,7 +76,6 @@ The promise rejects with `{ message, code }` when the one file you named couldn'
 | `bad_request` | The list of files is empty or has more than 500. |
 | `insufficient_funds` | The user has no [usage credit](/rate-limits-and-quotas/#usage-credit) left. |
 | `too_many_requests` | Over a [rate limit](/rate-limits-and-quotas/#filesystem). |
-| `not_enabled` | This feature is off for your account or for the file's owner. |
 
 ## Examples
 
