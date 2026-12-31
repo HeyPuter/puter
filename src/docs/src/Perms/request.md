@@ -52,7 +52,7 @@ The fields the resource takes:
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `access` | `String` | Either `'read'` (the default) or `'write'`, also available as `puter.perms.Access.READ` and `puter.perms.Access.WRITE`. Write access includes read access. For `'apps'`, write access lets the app see who uses the user's apps, including email addresses those users shared with them. For `'subdomains'`, read access lets the app list and read all of the user's websites, not only the ones it created, and write access also lets it change and delete them, and create apps that use them. For `'kvShare'`, `access` is the highest share level the app may create, which is `'watch'`, `'read'` (the default, matching [`puter.kv.share()`](/KV/share/)), or `'write'`. Each level includes the ones below it, so an app allowed `'write'` can also create `'read'` and `'watch'` shares. [`puter.kv.share()`](/KV/share/) describes what each level lets the holder do. |
+| `access` | `String` | Either `'read'` (the default) or `'write'`, also available as `puter.perms.Access.READ` and `puter.perms.Access.WRITE`. Write access includes read access. For `'fs'`, `'link'` lets the app make links to a folder. See [Making links to a folder](#making-links-to-a-folder) below. For `'apps'`, write access lets the app see who uses the user's apps, including email addresses those users shared with them. For `'subdomains'`, read access lets the app list and read all of the user's websites, not only the ones it created, and write access also lets it change and delete them, and create apps that use them. For `'kvShare'`, `access` is the highest share level the app may create, which is `'watch'`, `'read'` (the default, matching [`puter.kv.share()`](/KV/share/)), or `'write'`. Each level includes the ones below it, so an app allowed `'write'` can also create `'read'` and `'watch'` shares. [`puter.kv.share()`](/KV/share/) describes what each level lets the holder do. |
 | `path` | `String` | For `'fs'`, the file or folder. Pass an absolute path, or `~` or a path that starts with `~/` for the user's home folder. Access to a folder covers everything inside it. |
 | `prefix` | `String` | For `'kvShare'`, the key prefix the app may share with other users it picks, such as `'workspace:abc:'`. The consent covers that prefix and every key under it, so the app can also share a longer prefix inside it. It has to name part of the app's data, not all of it, and the segments between its `:` separators can use only lowercase letters (`a`-`z`), digits, `_`, `.`, and `-`. The longest prefix depends on the app's uid and the level. For an app uid of the usual form, `app-` and a uuid, the prefix without its trailing `:` can be at most 161 characters for `'watch'`, 156 for `'read'`, and 155 for `'write'`. Withdrawing the consent doesn't stop shares the app already made, but the app can't change or revoke them without it. |
 | `app` | `String \| Object` | For `'appData'`, the target app, by uid or by registered name. For `'appRootDir'`, the app's uid, or an object with one. |
@@ -79,6 +79,19 @@ A string passed on its own that names no resource is read as a [permission strin
 ## Errors
 
 The promise rejects with `{ message, code: 'invalid_argument' }` when the details are invalid, before anything is asked. That covers an unknown resource passed with details, a value the resource doesn't accept, a `path` that isn't `~` and doesn't start with `/` or `~/`, a `uid` that isn't a uid, a `'kvShare'` prefix over its length limit, a `team` that isn't a team uid, a batch that has the user pick a team and also names a team, a [`check()`](/Perms/check/) of `'teamMembers'` without `team`, and a `'kvShare'` request from a page that isn't running as an app.
+
+## Making links to a folder
+
+An `'fs'` request with `access: 'link'` asks the user to let the app make links that anyone who has them can open, for a folder and everything inside it. See [Links an app makes](/FS/share/#links-an-app-makes) for what the app can do with it.
+
+```js
+const allowed = await puter.perms.request([
+    { resource: 'fs', path: '~/Photos', access: 'read' },
+    { resource: 'fs', path: '~/Photos', access: 'link' },
+]);
+```
+
+Link access doesn't include read access, and no other access includes it. A request resolves to `false` without a prompt when the path is a file, the home folder, the `AppData` folder, in `Trash`, or in another user's folder. A missing path is always created as a folder.
 
 ## Creating a path on request
 

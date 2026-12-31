@@ -13,8 +13,9 @@ This method gives another Puter user access to a file or directory you own, or o
 > out of reach, and `listShared()` shows an app only the shares it can reach.
 > Shares an app creates are attributed to the user and carry `issuedByApp`, so
 > the owner can tell them apart in [`getShares()`](/FS/getShares/) — and those
-> are the only ones an app can list or withdraw on an item. Opening an item to
-> anyone with the link is the owner's own call, never an app's.
+> are the only ones an app can list or withdraw on an item. An app can open an
+> item to anyone with the link only in a folder the user allowed it for. See
+> [Links an app makes](#links-an-app-makes).
 
 ## Syntax
 
@@ -101,13 +102,15 @@ One refusal applies to the whole call instead: handing out access requires a ver
 | `code` | Meaning |
 | --- | --- |
 | `subject_does_not_exist` | No such item, or you cannot see it. Also what a caller without permission to share gets, so the response never reveals which. |
-| `forbidden` | You can see the item but may not share it at the level you asked for — or you asked to open it to anyone with the link, which only its owner may do (or undo), in person rather than through an app. An app also gets it when it asks for a new level on a share it didn't create. |
+| `forbidden` | You can see the item but may not share it at the level you asked for — or you asked to open it to anyone with the link (or undo that) and you aren't its owner. An app also gets it when it asks for a new level on a share it didn't create. |
 | `user_does_not_exist` | The username has no account. (An unknown *email* is invited instead — see below.) |
 | `recipient_not_accepting_shares` | The recipient is not accepting this share — they have blocked you, or turned off new shares from everyone. Nothing is granted and they are not notified. Which of the two it is is not reported. |
 | `email_not_allowed` | The address can't receive an invite — malformed, or refused by the deployment's policy. |
 | `cannot_share_with_self` | You are the recipient. |
 | `cannot_share_with_owner` | The recipient already owns the item. |
-| `invalid_mode` | `mode` is not one of `see`, `list`, `read`, `write`, `manage` — or, for anyone with the link, not `read` or `write`. |
+| `invalid_mode` | `mode` is not one of `see`, `list`, `read`, `write`, `manage` — or, for anyone with the link, not `read` or `write`. A link from an app, or one without an account, can only be `read`. |
+| `link_permission_required` | An app asked to open the item to anyone with the link, or to undo that, and the user hasn't allowed it for the folder. See [Links an app makes](#links-an-app-makes). |
+| `link_exists` | An app asked for a link on an item that already has one it didn't make. |
 | `subscription_required` | Sharing with anyone with the link is part of the paid plans, and the caller's account is on a free one. |
 | `bad_request` | `expiresAt` isn't a future date within 366 days, `expiresAt` or `rotate` was passed without `requireAccount: false`, or one call asked for both kinds of link. |
 | `cannot_share_item` | Shortcuts, symbolic links and items in Trash can't have a link without an account. |
@@ -130,7 +133,7 @@ await puter.fs.unshare('report.txt', { anyone: true });
 
 Three things set it apart from sharing with a person:
 
-- **It is the owner's call, in person.** Someone holding `manage` on the item can share it with people, but not open it to everyone; they get `forbidden`. So does an app acting for the owner, at any level of reach it was given: it can hand the item to a named recipient, but opening it to every account is not access to pass on. Closing the link is bounded the same way.
+- **It is the owner's call.** Someone holding `manage` on the item can share it with people, but not open it to everyone; they get `forbidden`. An app acting for the owner needs their permission first (see [Links an app makes](#links-an-app-makes)). Closing the link is bounded the same way.
 - **It is a paid-plan feature.** A free account is refused with `subscription_required`. The plan is checked again every time the link is used, so while the owner has no plan the link is silent — nobody has to find it and take it back — and it is not listed as a share by [`getShares()`](/FS/getShares/) or [`listSharedByMe()`](/FS/listSharedByMe/) either, since nobody can use it. The share itself is kept: once the owner is on a plan again the link works, and is listed, exactly as it was.
 - **Nobody is told.** No notification goes out, and the item does not appear in anyone's [`listShared()`](/FS/listShared/); whoever has the link opens it from the link.
 
@@ -155,13 +158,41 @@ await puter.fs.unshare('report.txt', { anyone: true });
 - The link is read only. Asking for `write` rejects with `invalid_mode`.
 - Sharing again keeps the same `url`. Pass `rotate: true` to get a new one.
 - After a link expires or is stopped, sharing again makes a new `url`.
-- As with other links, only the owner can create it, in person rather than through an app, and it needs a paid plan. It stops opening while the plan has lapsed or the owner's team doesn't allow public links.
+- As with other links, only the owner can create it, or an app [the owner allowed](#links-an-app-makes), and it needs a paid plan. It stops opening while the plan has lapsed or the owner's team doesn't allow public links.
 - A link that has expired, was stopped or can't be opened for any other reason shows visitors a page saying it doesn't work.
 - An item has one link, of one kind. Sharing it with the other kind replaces the first.
 - A link without an account only works through its `url`. It does not give signed-in accounts access by path.
 - Anyone who has the `url` can open it. Downloaded files still contain whatever metadata is inside them.
 - A link to a folder covers what is inside it, except shortcuts, Trash and app data.
 - Downloads and previews through the link count towards the owner's usage.
+
+## Links an app makes
+
+An app can open items to anyone with the link in a folder the user allowed it for. To ask, use [`puter.perms.request()`](/Perms/request/) with `access: 'link'`. The app also needs `read` access, so ask for both at once.
+
+```js
+const allowed = await puter.perms.request([
+    { resource: 'fs', path: '~/Photos', access: 'read' },
+    { resource: 'fs', path: '~/Photos', access: 'link' },
+]);
+
+if ( allowed.every(Boolean) ) {
+    const [link] = await puter.fs.share({
+        path: '~/Photos/beach.jpg',
+        recipient: { anyone: true, requireAccount: false },
+    });
+    puter.print(link.url);
+}
+```
+
+- The permission covers both kinds of link, for the folder and everything inside it. The links are read only.
+- Without it, `share()` and `unshare()` reject with `link_permission_required`.
+- An app sees the `url` of the links it made, and can change and stop only those. If the item has a link from the user or another app, `share()` rejects with `link_exists`.
+- The user can see and stop every link. If the user shares an item that already has a link from an app, the link keeps its `url` and becomes the user's.
+- The links count as the user's own, so the user needs a paid plan and their team has to allow public links.
+- When the user takes the permission back or removes the app, the links it made are deleted. Allowing it again doesn't bring them back.
+- A link stops working while its item is outside the folder, and works again if the item is moved back. Moving or renaming the folder itself changes nothing.
+- An app's [workers](/Workers/) can use the permission. Access tokens can't.
 
 ## Sharing with someone who has no account
 
@@ -207,7 +238,8 @@ app issued are marked with `issuedByApp` in
 [`getShares()`](/FS/getShares/), so you can tell them apart from your own — and
 they bound what it can undo: the shares you made yourself, the ones another app
 made, and the ones a `manage` delegate made are not an app's to list, change or
-take back, and none of them is an app's to open to anyone with the link. An
+take back. It can open an item to anyone with the link only in a folder you
+[allowed it for](#links-an-app-makes). An
 invite an app sent that nobody has claimed yet is dropped when you remove the
 app, when the app can no longer reach the item, or when the item has come to
 hold the AppData of another app that
