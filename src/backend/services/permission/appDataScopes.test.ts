@@ -68,6 +68,16 @@ describe('appDataOwnerOf', () => {
             ),
         ).toEqual(new Set([uid]));
     });
+
+    it('counts an app that no longer exists as closed to all but itself', async () => {
+        const gone = `app-${'b'.repeat(8)}-bbbb-4bbb-8bbb-${'b'.repeat(12)}`;
+        const apps = { getByUids: async () => new Map([[uid, { uid }]]) };
+        const paths = [`/alice/AppData/${gone}/a.txt`, `/alice/AppData/${uid}`];
+        expect(await closedAppDataOwners(apps, paths, 'app-other')).toEqual(
+            new Set([gone]),
+        );
+        expect(await closedAppDataOwners(apps, paths, gone)).toEqual(new Set());
+    });
 });
 
 describe('appDataScopeForActor', () => {

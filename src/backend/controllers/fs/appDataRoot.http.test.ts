@@ -114,6 +114,43 @@ describe('AppData roots over HTTP', () => {
         expect(read.status).toBe(404);
     });
 
+    it("refuses an app starting a directory write at a closed app's root", async () => {
+        const { username, token } = env.users.user;
+        const a = await launch(token, origin('appdata-start'));
+        const name = `closed-${Math.random().toString(36).slice(2, 10)}`;
+        const owner = await env.server.stores.user.getByUsername(username);
+        const closed = await env.server.stores.app.create(
+            {
+                name,
+                title: 'Closed app',
+                index_url: `https://${name}.example.com/`,
+                metadata: JSON.stringify({ share_app_data: false }),
+            },
+            { ownerUserId: owner!.id },
+        );
+        const home = await env.server.stores.fsEntry.getEntryByPath(
+            `/${username}`,
+        );
+        const grant = await call('/auth/grant-user-app', token, {
+            app_uid: a.app_uid,
+            permission: `fs:${home!.uuid}:write`,
+        });
+        expect(grant.status).toBe(200);
+
+        const path = `/${username}/AppData/${closed!.uid}`;
+        const directory = {
+            directory: true,
+            fileMetadata: { path, size: 0, createMissingParents: true },
+        };
+        const single = await call('/fs/startWrite', a.token, directory);
+        expect(single.status).toBe(403);
+        const batch = await call('/fs/startBatchWrite', a.token, [directory]);
+        expect(batch.status).toBe(403);
+        expect(
+            await env.server.stores.fsEntry.getEntryByPath(path),
+        ).toBeFalsy();
+    });
+
     it('refuses an app moving its root into the Trash', async () => {
         const { username, token } = env.users.user;
         const a = await launch(token, origin('appdata-trash'));

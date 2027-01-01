@@ -69,8 +69,8 @@ import {
 } from '../metering/enforcement.js';
 import {
     appDataOwnerOf,
+    appDataSharingAllowed,
     carriesClosedAppData,
-    closedAppDataOwners,
 } from '../permission/appDataScopes';
 import { MANAGE_PERM_PREFIX } from '../permission/consts';
 import {
@@ -1019,12 +1019,11 @@ export class ShareService extends PuterService {
      * stand, and an unclaimed invite is checked when it is claimed.
      */
     async #withdrawAppSharesAbove(root: FSEntry): Promise<void> {
-        const [closed] = await closedAppDataOwners(
-            this.stores.app,
-            [root.path],
-            '',
-        );
-        if (!closed || !(await this.#ownerHasShares(root.userId))) return;
+        const closed = appDataOwnerOf(root.path);
+        const app = closed && (await this.stores.app.getByUid(closed));
+        // A folder named after no app withdraws nothing.
+        if (!app || appDataSharingAllowed(app)) return;
+        if (!(await this.#ownerHasShares(root.userId))) return;
         const ancestors = await this.stores.fsEntry.getAncestors(
             pathPosix.dirname(root.path),
         );

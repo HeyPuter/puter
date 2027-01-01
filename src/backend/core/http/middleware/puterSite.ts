@@ -734,17 +734,19 @@ export const createPuterSiteMiddleware = (
         // A site an app published serves no other app's closed AppData, even
         // AppData written after publishing. Only a path inside an app's AppData
         // folder costs a lookup, and that one is answered from the app cache.
+        // An app that no longer exists left its AppData closed, save to a site
+        // rooted there: merging apps hands those to the app that stays.
         const appDataUid =
             site.app_owner == null ? null : appDataOwnerOf(entry.path);
         if (appDataUid) {
             const dataApp = (await layers.stores.app.getByUid(
                 appDataUid,
             )) as AppRow | null;
-            if (
-                dataApp &&
-                dataApp.id !== site.app_owner &&
-                !appDataSharingAllowed(dataApp)
-            ) {
+            const serves = dataApp
+                ? dataApp.id === site.app_owner ||
+                  appDataSharingAllowed(dataApp)
+                : appDataOwnerOf(rootPath) === appDataUid;
+            if (!serves) {
                 res.status(404)
                     .type('text/html; charset=UTF-8')
                     .send('<h1>404</h1><p>Not Found</p>');

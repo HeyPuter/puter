@@ -1805,7 +1805,10 @@ describe('createPuterSiteMiddleware — __workers/ is never served', () => {
 });
 
 describe("createPuterSiteMiddleware — another app's closed AppData", () => {
-    const setup = async (siteApp: 'publisher' | 'closed' | null) => {
+    const setup = async (
+        siteApp: 'publisher' | 'closed' | null,
+        { rootedInAppData = false } = {},
+    ) => {
         const owner = await makeUserWithHome();
         const homePath = `/${owner.username}`;
         const [publisher, closed] = await Promise.all(
@@ -1822,29 +1825,40 @@ describe("createPuterSiteMiddleware — another app's closed AppData", () => {
                     )) as { uid: string; id: number },
             ),
         );
-        const homeEntry = await server.stores.fsEntry.getEntryByPath(homePath);
+        const dataPath = `${homePath}/AppData/${closed!.uid}`;
+        if (rootedInAppData) {
+            await server.services.fs.mkdir(owner.id, {
+                path: dataPath,
+                createMissingParents: true,
+            });
+        }
+        const rootEntry = await server.stores.fsEntry.getEntryByPath(
+            rootedInAppData ? dataPath : homePath,
+        );
         const sub = `ad-${Math.random().toString(36).slice(2, 8)}`;
         await server.stores.subdomain.create({
             userId: owner.id,
             subdomain: sub,
-            rootDirId: homeEntry!.id,
+            rootDirId: rootEntry!.id,
             appOwner:
                 siteApp === null
                     ? null
                     : (siteApp === 'publisher' ? publisher : closed)!.id,
         });
         // Written after publishing, so no publish-time check saw it.
-        await server.services.fs.mkdir(owner.id, {
-            path: `${homePath}/AppData/${closed!.uid}`,
-            createMissingParents: true,
-        });
+        if (!rootedInAppData) {
+            await server.services.fs.mkdir(owner.id, {
+                path: dataPath,
+                createMissingParents: true,
+            });
+        }
         await writeFile(
             owner.id,
-            `${homePath}/AppData/${closed!.uid}/token.txt`,
+            `${dataPath}/token.txt`,
             Buffer.from('closed-app-secret'),
             'text/plain',
         );
-        return { sub, closedUid: closed!.uid };
+        return { sub, closedUid: closed!.uid, closedId: closed!.id };
     };
 
     const request = async (sub: string, path: string) => {
@@ -1864,6 +1878,24 @@ describe("createPuterSiteMiddleware — another app's closed AppData", () => {
         const out = await request(sub, `/AppData/${closedUid}/token.txt`);
         expect(out.statusCode).toBe(404);
         expect(String(out.body)).not.toContain('closed-app-secret');
+    });
+
+    it('404s it there once the app it belongs to is deleted', async () => {
+        const { sub, closedUid, closedId } = await setup('publisher');
+        await server.stores.app.delete(closedId);
+        const out = await request(sub, `/AppData/${closedUid}/token.txt`);
+        expect(out.statusCode).toBe(404);
+        expect(String(out.body)).not.toContain('closed-app-secret');
+    });
+
+    it('serves a site rooted there that a merge handed to another app', async () => {
+        const { sub, closedId } = await setup('publisher', {
+            rootedInAppData: true,
+        });
+        await server.stores.app.delete(closedId);
+        const out = await request(sub, '/token.txt');
+        expect(out.statusCode).toBe(200);
+        expect(String(out.body)).toBe('closed-app-secret');
     });
 
     it.each(['closed', null] as const)(
