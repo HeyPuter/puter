@@ -1344,6 +1344,29 @@ export class ShareStore extends PuterStore {
     }
 
     /**
+     * Whether `issuerUserId` has a link the app `appUid` made under a grant of
+     * the folder `folderUid`, working or not. From the primary, as above.
+     *
+     * @param {number} issuerUserId
+     * @param {string} appUid
+     * @param {string} folderUid
+     * @returns {Promise<boolean>}
+     */
+    async hasLinkMadeUnder(issuerUserId, appUid, folderUid) {
+        const app = this.#appFilter(appUid);
+        const folder = this.#ifJson(
+            '`data`',
+            this.clients.db.jsonTextExtract('`data`', ['linkFolder']),
+        );
+        const rows = await this.clients.db.pread(
+            'SELECT `id` FROM `share` WHERE `issuer_user_id` = ? AND ' +
+                `\`anyone\` = 1${app.sql} AND ${folder} = ? LIMIT 1`,
+            [issuerUserId, ...app.params, folderUid],
+        );
+        return rows.length > 0;
+    }
+
+    /**
      * Drop these link rows, except one that is no longer from `appUid`.
      *
      * @param {{ uid: string; fsentry_id: number }[]} rows
@@ -1663,19 +1686,23 @@ export class ShareStore extends PuterStore {
      * spellings in the wild — pending rows were written with `issuerAppUid`
      * before the keys were unified on `issuedByApp`, and claiming carries
      * `data` forward — so both are read, matching the service-side reader.
-     *
-     * The column is typed JSON on mysql and postgres, but sqlite stores
-     * whatever it was handed and legacy rows carry plain strings — extracting
-     * from one of those aborts the whole query, so there the read is guarded.
      */
     #issuedByAppExpr(column = '`data`') {
         const extracts = ['issuedByApp', 'issuerAppUid'].map((key) =>
             this.clients.db.jsonTextExtract(column, [key]),
         );
-        const coalesced = `COALESCE(${extracts.join(', ')})`;
+        return this.#ifJson(column, `COALESCE(${extracts.join(', ')})`);
+    }
+
+    /**
+     * The column is typed JSON on mysql and postgres, but sqlite stores
+     * whatever it was handed and legacy rows carry plain strings — extracting
+     * from one of those aborts the whole query, so there the read is guarded.
+     */
+    #ifJson(column, expr) {
         return this.clients.db.case({
-            sqlite: `CASE WHEN json_valid(${column}) THEN ${coalesced} END`,
-            otherwise: coalesced,
+            sqlite: `CASE WHEN json_valid(${column}) THEN ${expr} END`,
+            otherwise: expr,
         });
     }
 

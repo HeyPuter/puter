@@ -897,6 +897,23 @@ describe('ShareStore', () => {
                 await store.deleteLinks([], app);
             });
 
+            it('tells whether an app has a link made under a folder', async () => {
+                const app = `app-${uuidv4()}`;
+                const entry = await makeEntry(issuer);
+                const has = (appUid, folder, userId = issuer.id) =>
+                    store.hasLinkMadeUnder(userId, appUid, folder);
+                await link(entry, app, { linkFolder: 'folder-one' });
+                expect(await has(app, 'folder-one')).toBe(true);
+                expect(await has(app, 'folder-two')).toBe(false);
+                expect(await has('app-other', 'folder-one')).toBe(false);
+                expect(await has(app, 'folder-one', otherIssuer.id)).toBe(
+                    false,
+                );
+
+                await link(entry, null);
+                expect(await has(app, 'folder-one')).toBe(false);
+            });
+
             it('names the app of an item shared by nothing but its link', async () => {
                 const entry = await makeEntry(issuer);
                 await link(entry, 'app-one');

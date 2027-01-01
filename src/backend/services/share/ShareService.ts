@@ -477,9 +477,10 @@ export class ShareService extends PuterService {
             matches: (permission) => linkGrantFolder(permission) !== null,
             validate: async (grant) => {
                 await assertLinkGrantable(this.stores, grant);
-                await this.#dropLinksOfFormerApp(
+                await this.#dropLeftoverLinks(
                     this.#requireUserId(grant.actor),
                     grant.appUid,
+                    linkGrantFolder(grant.permission)!,
                 );
             },
         });
@@ -3716,21 +3717,26 @@ export class ShareService extends PuterService {
     }
 
     /**
-     * Before `ownerId` first lets an app make links: drop those a deleted app
-     * with the same uid left, or they would work again. Any link grant means
-     * there are none.
+     * Before `ownerId` lets an app make links in `folder`: drop those an
+     * earlier grant left, or they would work again. A deleted app with the same
+     * uid leaves them, and then has no link grant, or a clean-up that failed.
      */
-    async #dropLinksOfFormerApp(
+    async #dropLeftoverLinks(
         ownerId: number,
         appUid: string,
+        folder: string,
     ): Promise<void> {
-        const app = await this.stores.app.getByUid(appUid);
-        if (!app) return;
-        const grants = await this.stores.permission.listUserAppPermsFromPrimary(
-            ownerId,
-            app.id,
+        const { app, permission, share } = this.stores;
+        const appId = (await app.getByUid(appUid))?.id;
+        if (!appId) return;
+        const [grants, left] = await Promise.all([
+            permission.listUserAppPermsFromPrimary(ownerId, appId),
+            share.hasLinkMadeUnder(ownerId, appUid, folder),
+        ]);
+        const granted = grants.flatMap(
+            (row): string | string[] => linkGrantFolder(row.permission) ?? [],
         );
-        if (grants.some((row) => linkGrantFolder(row.permission))) return;
+        if (granted.includes(folder) || (granted.length > 0 && !left)) return;
         await this.#dropStoppedAppLinks(ownerId, appUid);
     }
 

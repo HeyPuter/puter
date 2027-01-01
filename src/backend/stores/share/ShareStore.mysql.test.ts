@@ -239,6 +239,12 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
                 }
                 return rows;
             };
+            const madeUnder = (appUid: string, folder: string) =>
+                store.hasLinkMadeUnder(owner.id, appUid, folder);
+            expect(await madeUnder('app-one', 'folder-two')).toBe(true);
+            expect(await madeUnder('app-one', 'folder-one')).toBe(false);
+            expect(await madeUnder('app-two', 'folder-two')).toBe(false);
+
             const rows = await swept('app-one');
             expect(rows.map((row) => row.uid)).toEqual([made!.uid]);
             expect(await swept('app-two')).toEqual([]);

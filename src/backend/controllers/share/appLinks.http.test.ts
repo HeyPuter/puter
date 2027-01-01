@@ -856,13 +856,15 @@ describe('links an app makes', () => {
         expect(await opens(link.token)).toBe(true);
     });
 
-    it('looks for links left over only when the app has no folder yet', async () => {
+    it('goes through the links of an app only when some could be left over', async () => {
         const { owner, app, outside } = await setup();
         const other = await entryAt(`/${owner.username}/Other`);
         const sweeps = vi.spyOn(env.server.stores.share, 'linksIssuedByApp');
         const ofApp = (uid: string) =>
             sweeps.mock.calls.filter((args) => args[1] === uid);
         try {
+            await allow(owner, app, other);
+            await makeLink(app, outside);
             await allow(owner, app, other);
             expect(ofApp(app.uid)).toEqual([]);
 
@@ -872,7 +874,30 @@ describe('links an app makes', () => {
         } finally {
             sweeps.mockRestore();
         }
-        expect((await makeLink(app, outside)).token).toBeTruthy();
+    });
+
+    it('opens no old address in a folder allowed again after its clean-up failed', async () => {
+        const { owner, app, dir, file, outside } = await setup();
+        await allow(owner, app, await entryAt(`/${owner.username}/Other`));
+        const link = await makeLink(app, file);
+        const kept = await makeLink(app, outside);
+
+        const failing = vi
+            .spyOn(env.server.stores.share, 'deleteLinks')
+            .mockRejectedValueOnce(new Error('database timeout'));
+        try {
+            await takeBack(owner, app, `fs:${dir.uuid}:link`);
+            await vi.waitFor(() => expect(failing).toHaveBeenCalledTimes(1));
+        } finally {
+            failing.mockRestore();
+        }
+        expect(await linkRows(file)).toHaveLength(1);
+
+        await allow(owner, app, dir);
+        settle();
+        expect(await opens(link.token)).toBe(false);
+        expect(await linkRows(file)).toEqual([]);
+        expect(await opens(kept.token)).toBe(true);
     });
 
     it('opens no old address of a web app that was deleted and came back', async () => {
