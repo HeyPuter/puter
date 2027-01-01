@@ -26,6 +26,10 @@ no_bundle = true
 #   wrangler secret put OAUTH_SECRET
 # (Local `wrangler dev` falls back to an insecure default if unset.)
 
+# Optional: only accept requests whose `x-origin-secret` header has this value,
+# for deployments behind a proxy. Add the header at the proxy before setting it:
+#   wrangler secret put ORIGIN_SECRET
+
 # Optional KV namespace that remembers redeemed authorization codes across
 # isolates, so a code redeems once. Without it, each isolate remembers its own.
 # [[kv_namespaces]]

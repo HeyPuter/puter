@@ -186,6 +186,7 @@ registered onto the forked router as routes.
 | Path | Role |
 | --- | --- |
 | [`src/s2w-router.js`](src/s2w-router.js) | Forked router: builds `event.user.puter` from the bearer token (no `me.puter`). |
+| [`src/originSecret.js`](src/originSecret.js) | Optional `ORIGIN_SECRET` check for deployments behind a proxy. |
 | [`src/index.js`](src/index.js) | Entry: `initS2w()` + registers MCP and OAuth routes. |
 | [`src/mcp.js`](src/mcp.js) | MCP JSON-RPC dispatch; 401 + `WWW-Authenticate` when unauthenticated. |
 | [`src/oauth.js`](src/oauth.js) | OAuth bridge: discovery, `/register`, `/authorize`→authme, `/oauth/callback`, `/token`. |
@@ -217,6 +218,25 @@ wrangler secret put OAUTH_SECRET
 ```
 
 Rotating it invalidates every issued `client_id`, so clients have to register again.
+
+### Behind a proxy
+
+If a proxy or CDN serves the Worker on your own domain, the Worker's
+`workers.dev` address still answers directly. To accept only requests that came
+through the proxy:
+
+1. Have the proxy add an `x-origin-secret` header with a long random value to
+   every request it sends the Worker, replacing any the client sent.
+2. Give the Worker the same value: `wrangler secret put ORIGIN_SECRET`.
+
+Set `OVERRIDE_ORIGIN` to the public origin too, so sign-in sends clients there.
+
+Other requests then get a 403 that names the public origin. Only the
+`/.well-known/` discovery documents, which are public, stay open. Without
+`ORIGIN_SECRET` the Worker accepts every request.
+
+To turn the check off, or before changing the value at the proxy, run
+`wrangler secret delete ORIGIN_SECRET`.
 
 ## Authentication
 
