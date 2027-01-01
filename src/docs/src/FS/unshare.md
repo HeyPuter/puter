@@ -33,7 +33,7 @@ The path to the file or directory. If `path` is not absolute, it will be resolve
 
 Whose access to withdraw. A string containing `@` is treated as an email address, and any other string as a username.
 
-Pass **yourself** to leave a share someone else gave you, which an app can't do for you. Pass `{ team: uid }` to withdraw a team's access, or `{ anyone: true }` to stop sharing with anyone with the link — the latter is the owner's call, in person, as opening it was.
+Pass **yourself** to leave a share someone else gave you, which an app can't do for you. Pass `{ team: uid }` to withdraw a team's access, or `{ anyone: true }` to stop sharing with anyone with the link — the latter is for the item's owner, and for an app that [made the link](/FS/share/#links-an-app-makes).
 
 #### `options` (Object) (optional)
 
