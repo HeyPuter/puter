@@ -8,6 +8,7 @@
 // Tool handlers run against the caller's REAL puter.js instance, which the
 // router builds from the Authorization: Bearer header (event.user.puter).
 
+import { originOf } from './oauth.js';
 import { TOOL_MAP, listTools, asText } from './tools.js';
 
 const PROTOCOL_VERSION = '2025-06-18';
@@ -161,7 +162,7 @@ async function mcpPost(event) {
     // MCP client (e.g. Claude Code) uses to start the OAuth flow (/authorize).
     // Clients that pass Authorization: Bearer never hit this branch.
     if (!userPuter) {
-        const origin = new URL(event.request.url).origin;
+        const origin = originOf(event.request);
         return new Response(
             JSON.stringify(rpcError(null, INVALID_REQUEST, 'Authentication required')),
             {

@@ -5,6 +5,10 @@
 //      holds no credentials of its own — every request runs as the caller.
 //   2. The per-request puter instance (`event.user.puter`) is generated from the
 //      standard `Authorization: Bearer <token>` header instead of `puter-auth`.
+//   3. With `ORIGIN_SECRET` set, requests that lack it are refused (see
+//      originSecret.js).
+
+import { passesOriginSecret } from './originSecret.js';
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -129,6 +133,13 @@ function initS2w () {
             });
         },
         async route(event) {
+            if (!passesOriginSecret(event.request)) {
+                return jsonError(
+                    403,
+                    `This address is not public. Connect to ${globalThis.OVERRIDE_ORIGIN || "the server's public address"} instead.`,
+                );
+            }
+
             // Generate the caller's puter instance from the Authorization header.
             // No `me`/worker-owned instance: this server is purely a pass-through
             // for the caller's own token.
