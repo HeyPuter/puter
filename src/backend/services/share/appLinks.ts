@@ -104,7 +104,7 @@ const GRANT_READ_CONCURRENCY = 8;
  * For each place, the nearest folder the owner granted the app and still owns,
  * or null where the app may have no link shares. Asked when a link is made and
  * again on each use, so every read is cached. `primary` reads folders and
- * grants past the replica, for deciding what to delete.
+ * grants past the cache and the replica, for deciding what to delete.
  */
 export const appLinkFolders = async (
     stores: AppLinkStores,

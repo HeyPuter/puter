@@ -817,37 +817,62 @@ describe('links an app makes', () => {
         expect(await opens(link.token)).toBe(true);
     });
 
-    it('drops no link for an item the replica does not have yet', async () => {
+    it('keeps a link that stands in its new folder while the cache and replica lag', async () => {
         const { owner, app, dir, file } = await setup();
-        const sub = await entryAt(`${dir.path}/trip`);
-        const covered = await makeLink(app, file);
+        const other = await entryAt(`/${owner.username}/Other`);
+        await allow(owner, app, other);
+        const link = await makeLink(app, file);
         await makeLink(app, dir);
-        await allow(owner, app, sub);
+        await move(owner, file, other.path);
 
         const { db, redis } = env.server.clients;
-        await redis.flushall();
         const read = db.read.bind(db);
         const primary = vi.spyOn(db, 'pread').mockImplementation(read as never);
-        const lagging = vi
+        const replica = vi
             .spyOn(db, 'read')
             .mockImplementation(async (sql: string, params?: unknown[]) =>
                 sql.includes('FROM fsentries')
                     ? []
                     : read(sql, params as never),
             );
+        // The file where it was, and an earlier folder by the new one's name.
+        await redis.set(`prodfsv2:fsentry:id:${file.id}`, JSON.stringify(file));
+        await redis.set(
+            `prodfsv2:fsentry:path:any:${other.path}`,
+            JSON.stringify({ ...other, uuid: crypto.randomUUID() }),
+        );
         try {
             await takeBack(owner, app, `fs:${dir.uuid}:link`);
             await vi.waitFor(async () =>
                 expect(await linkRows(dir)).toEqual([]),
             );
         } finally {
-            lagging.mockRestore();
+            replica.mockRestore();
             primary.mockRestore();
             await redis.flushall();
         }
         settle();
         expect(await linkRows(file)).toHaveLength(1);
-        expect(await opens(covered.token)).toBe(true);
+        expect(await opens(link.token)).toBe(true);
+    });
+
+    it('looks for links left over only when the app has no folder yet', async () => {
+        const { owner, app, outside } = await setup();
+        const other = await entryAt(`/${owner.username}/Other`);
+        const sweeps = vi.spyOn(env.server.stores.share, 'linksIssuedByApp');
+        const ofApp = (uid: string) =>
+            sweeps.mock.calls.filter((args) => args[1] === uid);
+        try {
+            await allow(owner, app, other);
+            expect(ofApp(app.uid)).toEqual([]);
+
+            const fresh = await makeApp(owner);
+            await allow(owner, fresh, other);
+            expect(ofApp(fresh.uid).length).toBeGreaterThan(0);
+        } finally {
+            sweeps.mockRestore();
+        }
+        expect((await makeLink(app, outside)).token).toBeTruthy();
     });
 
     it('opens no old address of a web app that was deleted and came back', async () => {

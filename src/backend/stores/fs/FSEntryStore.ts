@@ -1618,7 +1618,7 @@ export class FSEntryStore extends PuterStore {
         );
     }
 
-    /** `primary` reads what the cache lacks past the replica. */
+    /** `primary` reads past the cache and the replica. */
     async getEntriesByPaths(
         paths: string[],
         { primary = false }: { primary?: boolean } = {},
@@ -1636,9 +1636,11 @@ export class FSEntryStore extends PuterStore {
         }
 
         const missingPaths: string[] = [];
-        const cached = await this.#readEntriesFromCache(
-            normalizedPaths.map((path) => entryCacheKey('path', path)),
-        );
+        const cached = primary
+            ? []
+            : await this.#readEntriesFromCache(
+                  normalizedPaths.map((path) => entryCacheKey('path', path)),
+              );
         normalizedPaths.forEach((path, i) => {
             const entry = cached[i];
             if (entry) entriesByPath.set(path, entry);
@@ -1836,7 +1838,7 @@ export class FSEntryStore extends PuterStore {
      * one connection per row on large id sets.
      *
      * Missing ids (no DB row) are simply absent from the returned map.
-     * `primary` reads what the cache lacks past the replica.
+     * `primary` reads past the cache and the replica.
      */
     async getEntriesByIds(
         ids: number[],
@@ -1853,9 +1855,11 @@ export class FSEntryStore extends PuterStore {
         if (uniqueIds.length === 0) return result;
 
         const missingIds: number[] = [];
-        const cached = await this.#readEntriesFromCache(
-            uniqueIds.map((id) => entryCacheKey('id', id)),
-        );
+        const cached = primary
+            ? []
+            : await this.#readEntriesFromCache(
+                  uniqueIds.map((id) => entryCacheKey('id', id)),
+              );
         uniqueIds.forEach((id, i) => {
             const entry = cached[i];
             // Same NULL-path-cache fallthrough as getEntryById/Uuid.

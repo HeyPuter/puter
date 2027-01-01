@@ -477,9 +477,7 @@ export class ShareService extends PuterService {
             matches: (permission) => linkGrantFolder(permission) !== null,
             validate: async (grant) => {
                 await assertLinkGrantable(this.stores, grant);
-                // What an earlier grant left behind goes before this one counts,
-                // such as links of a deleted app that came back.
-                await this.#dropStoppedAppLinks(
+                await this.#dropLinksOfFormerApp(
                     this.#requireUserId(grant.actor),
                     grant.appUid,
                 );
@@ -3715,6 +3713,25 @@ export class ShareService extends PuterService {
     }
 
     /**
+     * Before `ownerId` first lets an app make links: drop those a deleted app
+     * with the same uid left, or they would work again. Any link grant means
+     * there are none.
+     */
+    async #dropLinksOfFormerApp(
+        ownerId: number,
+        appUid: string,
+    ): Promise<void> {
+        const app = await this.stores.app.getByUid(appUid);
+        if (!app) return;
+        const grants = await this.stores.permission.listUserAppPermsFromPrimary(
+            ownerId,
+            app.id,
+        );
+        if (grants.some((row) => linkGrantFolder(row.permission))) return;
+        await this.#dropStoppedAppLinks(ownerId, appUid);
+    }
+
+    /**
      * Drop the links `appUid` made for `ownerId` that stopped with their grant:
      * made under a folder no longer granted, or now in one of `revoked`. One
      * whose item only left its folder stays, to work again once it is back.
@@ -3725,7 +3742,7 @@ export class ShareService extends PuterService {
         revoked: string[] = [],
     ): Promise<void> {
         const { fsEntry, share } = this.stores;
-        // A replica that lags would make a good link look stopped.
+        // A cache or replica that lags would make a good link look stopped.
         const primary = { primary: true };
         const app = await this.stores.app.getByUid(appUid);
         for await (const rows of share.linksIssuedByApp(ownerId, appUid)) {
