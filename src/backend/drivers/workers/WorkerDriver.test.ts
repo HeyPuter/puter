@@ -165,6 +165,35 @@ describe('WorkerDriver', () => {
             ).rejects.toMatchObject({ statusCode: 400 });
         });
 
+        it('rejects values that are not text, and an appId that is not an app uid', async () => {
+            // JSON can carry an object whose own `toString` is null, which throws on `String()`.
+            const unprintable = { toString: null } as never;
+            for (const args of [
+                { appId: 'app-x', workerName: unprintable, filePath: '/test.js' },
+                { appId: 'app-x', workerName: 'myworker', filePath: unprintable },
+                { appId: unprintable, workerName: 'myworker', filePath: '/test.js' },
+            ]) {
+                await expect(
+                    inCtx(() => target.create(args)),
+                ).rejects.toMatchObject({ statusCode: 400 });
+            }
+            // Only a session of the user's own may name any app.
+            await expect(
+                inCtx(
+                    () =>
+                        target.create({
+                            appId: 'not-an-app-uid',
+                            workerName: 'myworker',
+                            filePath: '/test.js',
+                        }),
+                    makeActor({ app: undefined }),
+                ),
+            ).rejects.toMatchObject({ statusCode: 400 });
+            await expect(
+                inCtx(() => target.destroy({ workerName: unprintable })),
+            ).rejects.toMatchObject({ statusCode: 400 });
+        });
+
         it('rejects names too long for the worker subdomain', async () => {
             // `workers.puter.` + 51 characters overflows the 64-character column.
             await expect(

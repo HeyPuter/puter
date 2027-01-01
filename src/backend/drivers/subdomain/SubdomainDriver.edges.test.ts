@@ -113,6 +113,26 @@ describe('SubdomainDriver name validation', () => {
         }
     });
 
+    it('rejects a root_dir or an id that is not text with 400', async () => {
+        const { actor } = await makeUser();
+        const name = uniqueName('sdt');
+        await createSubdomain(actor, name);
+        // JSON can carry an object whose own `toString` is null, which throws on `String()`.
+        const unprintable = { toString: null };
+        for (const call of [
+            () => driver.create({ object: { subdomain: uniqueName('sdt'), root_dir: unprintable } }),
+            () => driver.update({ id: { subdomain: name }, object: { root_dir: unprintable } }),
+            () => driver.read({ uid: unprintable }),
+            () => driver.read({ id: { uid: unprintable } }),
+            () => driver.delete({ id: { subdomain: unprintable } }),
+        ]) {
+            await expect(withActor(actor, call)).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+            });
+        }
+    });
+
     it('rejects a subdomain longer than the 64-character cap', async () => {
         const { actor } = await makeUser();
         await expect(

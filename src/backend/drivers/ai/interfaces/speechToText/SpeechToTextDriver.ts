@@ -25,7 +25,7 @@ import {
     withAiCostFactor,
 } from '../../../../util/aiCostFactor.js';
 import { AI_CONCURRENT, AI_RATE_LIMIT } from '../../shared/aiLimits.js';
-import { assertScalarOptions } from '../../shared/scalarOptions.js';
+import { assertScalarOptions } from '../../../../util/scalarOptions.js';
 import { withMediaLog } from '../../shared/mediaLog.js';
 import { ProviderRegistry } from '../../shared/providerRegistry.js';
 import { readProviderKey } from '../../../../util/aiProviderKey.js';

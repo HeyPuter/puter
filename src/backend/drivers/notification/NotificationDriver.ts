@@ -59,6 +59,7 @@ import {
 } from '../../core/schedules.js';
 import type { BatchEntry } from '../../clients/database/DatabaseClient.js';
 import { withRedisLock } from '../../util/redisLock.js';
+import { assertScalarOptions } from '../../util/scalarOptions.js';
 import { PuterDriver } from '../types.js';
 import type { Actor } from '../../core/actor.js';
 import type { DriverRateLimitConfig } from '../meta.js';
@@ -298,6 +299,7 @@ export class NotificationDriver extends PuterDriver {
     }
 
     async read(args: Record<string, unknown>): Promise<unknown> {
+        assertScalarOptions(args, ['uid', 'id', 'subject']);
         const actor = this.#requireActor();
         const uid = (args.uid ?? args.id) as string | undefined;
         if (!uid)
@@ -317,6 +319,7 @@ export class NotificationDriver extends PuterDriver {
     }
 
     async select(args: Record<string, unknown>): Promise<unknown[]> {
+        assertScalarOptions(args, ['limit', 'subject']);
         const actor = this.#requireActor();
         const limit = Math.min(
             Number(args.limit ?? MAX_SELECT_LIMIT),
@@ -839,6 +842,7 @@ export class NotificationDriver extends PuterDriver {
         uid: string;
         markable: boolean;
     }> {
+        assertScalarOptions(args, ['uid']);
         const actor = this.#requireActor();
         const uid = String(args.uid ?? '');
         if (!uid)
