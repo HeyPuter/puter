@@ -605,7 +605,10 @@ export class ShareService extends PuterService {
             if (!data?.appUid) return;
             const folders = (
                 data.permissions ?? [data.permission ?? '']
-            ).flatMap((permission) => linkGrantFolder(permission) ?? []);
+            ).flatMap(
+                (permission): string | string[] =>
+                    linkGrantFolder(permission) ?? [],
+            );
             if (folders.length === 0) return;
             try {
                 await this.#dropStoppedAppLinks(
@@ -3749,7 +3752,8 @@ export class ShareService extends PuterService {
             const folderUids = [
                 ...new Set(
                     rows.flatMap(
-                        (row: OutboundShareRow) => linkFolderOf(row) ?? [],
+                        (row: OutboundShareRow): string | string[] =>
+                            linkFolderOf(row) ?? [],
                     ),
                 ),
             ];

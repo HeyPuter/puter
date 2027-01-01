@@ -94,7 +94,11 @@ export const grantedLinkFolders = async (
         folderUids.map((uid) => fsEntryPermission(uid, FS_LINK_MODE)),
         opts,
     );
-    return new Set(rows.flatMap((r) => linkGrantFolder(r.permission) ?? []));
+    return new Set(
+        rows.flatMap(
+            (r): string | string[] => linkGrantFolder(r.permission) ?? [],
+        ),
+    );
 };
 
 /** Grant reads in flight at once, one per app and owner. */
