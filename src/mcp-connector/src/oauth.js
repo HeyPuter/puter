@@ -41,8 +41,8 @@ const secretString = () =>
 
 /** The origin clients reach this server on. */
 export const originOf = (request) => {
-    const { origin } = new URL(request.url);
-    if (origin.includes('workers.dev') && globalThis.OVERRIDE_ORIGIN) {
+    const { origin, hostname } = new URL(request.url);
+    if (hostname.endsWith('.workers.dev') && globalThis.OVERRIDE_ORIGIN) {
         return globalThis.OVERRIDE_ORIGIN;
     }
     return origin;

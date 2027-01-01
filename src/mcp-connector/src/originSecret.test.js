@@ -117,6 +117,8 @@ describe('ORIGIN_SECRET', () => {
 
         for (const [method, path] of [
             ['GET', '/'],
+            ['GET', '/mcp'],
+            ['GET', '/health'],
             ['POST', '/'],
             ['POST', '/mcp'],
             ['OPTIONS', '/mcp'],
@@ -141,6 +143,21 @@ describe('ORIGIN_SECRET', () => {
         const body = await (await send('GET', '/')).json();
         expect(body.error.message).toContain(PUBLIC_ORIGIN);
         expect(JSON.stringify(body)).not.toContain(SECRET);
+    });
+
+    it("leaves a custom domain's own origin in the sign-in response", async () => {
+        globalThis.OVERRIDE_ORIGIN = PUBLIC_ORIGIN;
+
+        const res = await router.route({
+            request: new Request('https://myworkers.dev/mcp', {
+                method: 'POST',
+                body: ping,
+            }),
+        });
+        expect(res.status).toBe(401);
+        expect(res.headers.get('www-authenticate')).toContain(
+            '"https://myworkers.dev/.well-known/',
+        );
     });
 
     it('starts sign-in on the public address, and keeps discovery open on both', async () => {
