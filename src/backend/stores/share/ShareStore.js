@@ -40,6 +40,9 @@ const SHARED_IDS_CHUNK_SIZE = 1000;
 /** Invite rows one page of `deletePendingIssuedByApp` reads. */
 const PENDING_SWEEP_PAGE_SIZE = 500;
 
+/** Link rows one page of `linksIssuedByApp` reads. */
+const LINK_SWEEP_PAGE_SIZE = 500;
+
 /**
  * CRUD over the `share` table.
  *
@@ -419,13 +422,22 @@ export class ShareStore extends PuterStore {
     }
 
     /**
-     * Which of `fsentryIds` carry a share, pending invites included, each
-     * mapped to whether it has a row other than a link share — a link alone
-     * counts only while the owner's plan covers link sharing.
+     * Which of `fsentryIds` carry a share, pending invites included. `direct`
+     * says there is a row other than a link share: a link alone counts only
+     * while it works, which can depend on the app in `data` that made it.
      *
      * @param {number[]} fsentryIds
      * @param {number} ownerId Who owns all of them
-     * @returns {Promise<Map<number, boolean>>}
+     * @returns {Promise<
+     *     Map<
+     *         number,
+     *         {
+     *             fsentry_id: number;
+     *             direct: boolean;
+     *             data: { issuedByApp?: string };
+     *         }
+     *     >
+     * >}
      */
     async getSharedFsentryIds(fsentryIds, ownerId) {
         const ids = [
@@ -435,19 +447,26 @@ export class ShareStore extends PuterStore {
         ];
         const shared = new Map();
         const open = this.#openLinkFilter(ownerId);
+        const linkApp = this.#issuedByAppExpr();
         for (let i = 0; i < ids.length; i += SHARED_IDS_CHUNK_SIZE) {
             const chunk = ids.slice(i, i + SHARED_IDS_CHUNK_SIZE);
             const placeholders = chunk.map(() => '?').join(', ');
             const rows = await this.clients.db.read(
                 'SELECT `fsentry_id`, ' +
-                    'MAX(CASE WHEN `anyone` IS NULL THEN 1 ELSE 0 END) AS `direct` ' +
+                    'MAX(CASE WHEN `anyone` IS NULL THEN 1 ELSE 0 END) AS `direct`, ' +
+                    `MAX(CASE WHEN \`anyone\` = 1 THEN ${linkApp} END) AS \`link_app\` ` +
                     `FROM \`share\` WHERE \`fsentry_id\` IN (${placeholders})` +
                     open.sql +
                     ' GROUP BY `fsentry_id`',
                 [...chunk, ...open.params],
             );
             for (const row of rows) {
-                shared.set(Number(row.fsentry_id), Number(row.direct) === 1);
+                const fsentryId = Number(row.fsentry_id);
+                shared.set(fsentryId, {
+                    fsentry_id: fsentryId,
+                    direct: Number(row.direct) === 1,
+                    data: row.link_app ? { issuedByApp: row.link_app } : {},
+                });
             }
         }
         return shared;
@@ -1084,14 +1103,21 @@ export class ShareStore extends PuterStore {
      *
      * @param {string[]} uuids
      * @returns {Promise<
-     *     { mode: string; entryUuid: string; ownerUserId: number }[]
+     *     {
+     *         mode: string;
+     *         entryUuid: string;
+     *         ownerUserId: number;
+     *         appUid: string | null;
+     *     }[]
      * >}
+     *   `appUid` is the app that made it, if one did
      */
     async listAnyoneReaching(uuids) {
         if (uuids.length === 0) return [];
         const placeholders = uuids.map(() => '?').join(', ');
         const rows = await this.#readAnyone(
-            'SELECT `share`.`mode`, `fsentries`.`uuid` AS `entry_uuid`, ' +
+            'SELECT `share`.`mode`, `share`.`data`, ' +
+                '`fsentries`.`uuid` AS `entry_uuid`, ' +
                 '`fsentries`.`user_id` AS `owner_user_id` FROM `share` ' +
                 'JOIN `fsentries` ON `fsentries`.`id` = `share`.`fsentry_id` ' +
                 `WHERE \`fsentries\`.\`uuid\` IN (${placeholders}) ` +
@@ -1103,6 +1129,7 @@ export class ShareStore extends PuterStore {
             mode: String(row.mode),
             entryUuid: String(row.entry_uuid),
             ownerUserId: Number(row.owner_user_id),
+            appUid: this.#recordedApp(row.data) ?? null,
         }));
     }
 
@@ -1133,7 +1160,11 @@ export class ShareStore extends PuterStore {
      * @param {number} input.issuerUserId
      * @param {number} input.fsentryId
      * @param {string} input.mode
-     * @param {string | null} [input.issuerAppUid]
+     * @param {string | null} [input.issuerAppUid] An app changes only a link it
+     *   made: any other stays as it is and is what comes back. Without one, the
+     *   link becomes the user's own.
+     * @param {string | null} [input.linkFolder] With an app: the uuid of the
+     *   folder whose grant lets it make this link.
      * @param {{
      *     nonce: string;
      *     expiresAt?: number | null;
@@ -1156,6 +1187,7 @@ export class ShareStore extends PuterStore {
         fsentryId,
         mode,
         issuerAppUid = null,
+        linkFolder = null,
         noAccount = null,
         prior: replaced = null,
     }) {
@@ -1164,9 +1196,10 @@ export class ShareStore extends PuterStore {
                 'upsertAnyone: issuerUserId, fsentryId and mode are required',
             );
         }
-        // As the other upserts: re-issuing may lose the app, never switch it.
-        const prior = issuerAppUid ? await this.getAnyone(fsentryId) : null;
-        const data = JSON.stringify(this.#attribution(prior, issuerAppUid));
+        const data = JSON.stringify({
+            ...this.#attribution(null, issuerAppUid),
+            ...(issuerAppUid && linkFolder ? { linkFolder } : {}),
+        });
         // The row lock makes this wait for a change of owner underway, so the
         // link is either refused or there for that change's cleanup. MariaDB
         // has no `FOR SHARE`.
@@ -1196,6 +1229,17 @@ export class ShareStore extends PuterStore {
                       [now],
                   ]
                 : ['?', [expiresAt]];
+        const updates = [
+            ['mode', '?', [mode]],
+            ['issuer_user_id', '?', [issuerUserId]],
+            ['link_nonce', setNonce, nonceParams],
+            ['expires_at', setExpiry, expiryParams],
+            // Last, as the rest ask whose link this is.
+            ['data', '?', [data]],
+        ];
+        const [onConflict, conflictParams] = issuerAppUid
+            ? this.#updateIfIssuedBy(issuerAppUid, updates)
+            : this.#updateColumns(updates);
         const written = await this.clients.db.write(
             'INSERT INTO `share` (`uid`, `issuer_user_id`, `recipient_email`, ' +
                 '`fsentry_id`, `anyone`, `mode`, `data`, `link_nonce`, ' +
@@ -1203,11 +1247,12 @@ export class ShareStore extends PuterStore {
                 'SELECT ?, ?, ?, `fsentries`.`id`, 1, ?, ?, ?, ?, ' +
                 '`fsentries`.`user_id`, CURRENT_TIMESTAMP FROM `fsentries` ' +
                 `WHERE \`fsentries\`.\`id\` = ? AND \`fsentries\`.\`user_id\` = ? ${lock}` +
-                this.clients.db.upsertClause(
-                    ['fsentry_id', 'anyone'],
-                    ['mode', 'data', 'issuer_user_id'],
-                ) +
-                `, \`link_nonce\` = ${setNonce}, \`expires_at\` = ${setExpiry}`,
+                this.clients.db.case({
+                    mysql: 'ON DUPLICATE KEY UPDATE ',
+                    otherwise:
+                        'ON CONFLICT(`fsentry_id`, `anyone`) DO UPDATE SET ',
+                }) +
+                onConflict,
             [
                 uuidv4(),
                 issuerUserId,
@@ -1219,11 +1264,7 @@ export class ShareStore extends PuterStore {
                 expiresAt,
                 fsentryId,
                 issuerUserId,
-                mode,
-                data,
-                issuerUserId,
-                ...nonceParams,
-                ...expiryParams,
+                ...conflictParams,
             ],
         );
         if (!written.anyRowsAffected) return null;
@@ -1242,16 +1283,32 @@ export class ShareStore extends PuterStore {
      *
      * @param {number} fsentryId
      * @param {string} [entryUuid] The node's uuid; looked up when omitted.
-     * @param {{ requireAccount?: boolean }} [opts] Only a link of this kind.
+     * @param {{
+     *     requireAccount?: boolean;
+     *     appUid?: string | null;
+     *     endedBy?: number;
+     * }} [opts]
+     *   Only a link of this kind, one this app made, one that expired by then.
      */
-    async deleteAnyone(fsentryId, entryUuid, { requireAccount } = {}) {
+    async deleteAnyone(
+        fsentryId,
+        entryUuid,
+        { requireAccount, appUid = null, endedBy } = {},
+    ) {
         const kind =
             requireAccount === undefined
                 ? ''
                 : ` AND \`link_nonce\` IS ${requireAccount ? '' : 'NOT '}NULL`;
+        const app = this.#appFilter(appUid ?? undefined);
+        const ended = endedBy === undefined ? '' : ' AND `expires_at` <= ?';
         const result = await this.clients.db.write(
-            `DELETE FROM \`share\` WHERE \`fsentry_id\` = ? AND \`anyone\` = 1${kind}`,
-            [fsentryId],
+            'DELETE FROM `share` WHERE `fsentry_id` = ? AND `anyone` = 1' +
+                `${kind}${app.sql}${ended}`,
+            [
+                fsentryId,
+                ...app.params,
+                ...(endedBy === undefined ? [] : [endedBy]),
+            ],
         );
         const removed = result.anyRowsAffected;
         if (removed) {
@@ -1261,6 +1318,102 @@ export class ShareStore extends PuterStore {
             );
         }
         return removed;
+    }
+
+    /**
+     * The links `issuerUserId` has from the app `appUid`, working or not, a
+     * page at a time. From the primary, for a sweep that must miss none.
+     *
+     * @param {number} issuerUserId
+     * @param {string} appUid
+     */
+    async *linksIssuedByApp(issuerUserId, appUid) {
+        const app = this.#appFilter(appUid);
+        let afterId = 0;
+        for (;;) {
+            const rows = await this.clients.db.pread(
+                'SELECT * FROM `share` WHERE `issuer_user_id` = ? AND ' +
+                    `\`anyone\` = 1${app.sql} AND \`id\` > ? ` +
+                    'ORDER BY `id` LIMIT ?',
+                [issuerUserId, ...app.params, afterId, LINK_SWEEP_PAGE_SIZE],
+            );
+            if (rows.length > 0) yield rows.map((r) => this.#normalizeRow(r));
+            if (rows.length < LINK_SWEEP_PAGE_SIZE) return;
+            afterId = Number(rows[rows.length - 1].id);
+        }
+    }
+
+    /**
+     * Whether `issuerUserId` has a link the app `appUid` made under a grant of
+     * the folder `folderUid`, working or not. From the primary, as above.
+     *
+     * @param {number} issuerUserId
+     * @param {string} appUid
+     * @param {string} folderUid
+     * @returns {Promise<boolean>}
+     */
+    async hasLinkMadeUnder(issuerUserId, appUid, folderUid) {
+        const app = this.#appFilter(appUid);
+        const folder = this.#ifJson(
+            '`data`',
+            this.clients.db.jsonTextExtract('`data`', ['linkFolder']),
+        );
+        const rows = await this.clients.db.pread(
+            'SELECT `id` FROM `share` WHERE `issuer_user_id` = ? AND ' +
+                `\`anyone\` = 1${app.sql} AND ${folder} = ? LIMIT 1`,
+            [issuerUserId, ...app.params, folderUid],
+        );
+        return rows.length > 0;
+    }
+
+    /**
+     * Drop these link rows, except one that is no longer from `appUid`.
+     *
+     * @param {{ uid: string; fsentry_id: number }[]} rows
+     * @param {string} appUid
+     */
+    async deleteLinks(rows, appUid) {
+        if (rows.length === 0) return;
+        const app = this.#appFilter(appUid);
+        const result = await this.clients.db.write(
+            'DELETE FROM `share` WHERE `uid` IN ' +
+                `(${rows.map(() => '?').join(', ')}) AND \`anyone\` = 1${app.sql}`,
+            [...rows.map((row) => row.uid), ...app.params],
+        );
+        if (result.anyRowsAffected) {
+            await this.#markLinksRevoked(rows.map((row) => row.fsentry_id));
+        }
+    }
+
+    /**
+     * The `SET` list of an upsert, from `[column, value sql, params]`.
+     *
+     * @param {[string, string, unknown[]][]} updates
+     * @returns {[string, unknown[]]}
+     */
+    #updateColumns(updates) {
+        return [
+            updates.map(([column, sql]) => `\`${column}\` = ${sql}`).join(', '),
+            updates.flatMap(([, , params]) => params),
+        ];
+    }
+
+    /**
+     * The same, changing nothing on a row another app or the user made. Asked
+     * in the statement, so no one's link can appear between a check and it.
+     *
+     * @param {string} appUid
+     * @param {[string, string, unknown[]][]} updates
+     */
+    #updateIfIssuedBy(appUid, updates) {
+        const own = `${this.#issuedByAppExpr('`share`.`data`')} = ?`;
+        return this.#updateColumns(
+            updates.map(([column, sql, params]) => [
+                column,
+                `CASE WHEN ${own} THEN ${sql} ELSE \`share\`.\`${column}\` END`,
+                [appUid, ...params],
+            ]),
+        );
     }
 
     /** Reads of these nodes' links go to the primary, here and in peers. */
@@ -1533,19 +1686,23 @@ export class ShareStore extends PuterStore {
      * spellings in the wild — pending rows were written with `issuerAppUid`
      * before the keys were unified on `issuedByApp`, and claiming carries
      * `data` forward — so both are read, matching the service-side reader.
-     *
+     */
+    #issuedByAppExpr(column = '`data`') {
+        const extracts = ['issuedByApp', 'issuerAppUid'].map((key) =>
+            this.clients.db.jsonTextExtract(column, [key]),
+        );
+        return this.#ifJson(column, `COALESCE(${extracts.join(', ')})`);
+    }
+
+    /**
      * The column is typed JSON on mysql and postgres, but sqlite stores
      * whatever it was handed and legacy rows carry plain strings — extracting
      * from one of those aborts the whole query, so there the read is guarded.
      */
-    #issuedByAppExpr() {
-        const extracts = ['issuedByApp', 'issuerAppUid'].map((key) =>
-            this.clients.db.jsonTextExtract('`data`', [key]),
-        );
-        const coalesced = `COALESCE(${extracts.join(', ')})`;
+    #ifJson(column, expr) {
         return this.clients.db.case({
-            sqlite: `CASE WHEN json_valid(\`data\`) THEN ${coalesced} END`,
-            otherwise: coalesced,
+            sqlite: `CASE WHEN json_valid(${column}) THEN ${expr} END`,
+            otherwise: expr,
         });
     }
 

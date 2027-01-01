@@ -411,6 +411,46 @@ describe('UIPermissionDialog permission descriptions', () => {
             .toBe('perm_folder_read(folder=perm_folder_documents())');
     });
 
+    it('says that anyone with a link can open a folder', async () => {
+        for ( const [permission, html] of [
+            ['fs:/alice/Projects:link', 'perm_fs_dir_link(name=Projects,path=/alice)'],
+            [`fs:${DOCS_UID}:link`, 'perm_folder_link(folder=perm_folder_documents())'],
+        ] ) {
+            expect(await describe_(permission)).toEqual({ html, icon: 'globe' });
+        }
+        // Allowed by the folder, so a name that looks like a file's is one too.
+        for ( const create of [true, 'dir'] ) {
+            expect(await describe_('fs:/alice/my.photos:link', { app_uid: CALENDAR, create })).toEqual({
+                html: 'perm_fs_create_dir_link(name=my.photos,path=/alice)',
+                icon: 'globe',
+                creates: true,
+            });
+        }
+        // So is the same path in the lines beside it, and no other path.
+        const permissions = ['fs:/alice/my.photos:link', 'fs:/alice/my.photos:read', 'fs:/alice/a.txt:read'];
+        expect((await describe_permissions({ app_uid: CALENDAR, create: true, permissions })).map(d => d.html)).toEqual([
+            'perm_fs_create_dir_link(name=my.photos,path=/alice)',
+            'perm_fs_create_dir_read(name=my.photos,path=/alice)',
+            'perm_fs_create_file_read(name=a.txt,path=/alice)',
+        ]);
+        expect(await describe_('fs:/alice/my.photos:link', { app_uid: CALENDAR, create: 'file' })).toBeNull();
+        expect(await describe_('fs:/alice/my.photos:link', { app_uid: CALENDAR, create: false })).toBeNull();
+    });
+
+    it.each([
+        ['a file', { name: 'notes.txt', dirpath: '/alice', is_dir: false }, false],
+        ['the home folder', { name: 'alice', dirpath: '/', is_dir: true }, false],
+        ['AppData', { name: 'AppData', dirpath: '/alice', is_dir: true }, false],
+        ['the Trash', { name: 'Trash', dirpath: '/alice', is_dir: true }, false],
+        ['something in the Trash', { name: 'old', dirpath: '/alice/Trash', is_dir: true }, false],
+        ["another user's folder", { name: 'Shared', dirpath: '/bob', is_dir: true }, false],
+        ["an app's folder", { name: CALENDAR, dirpath: '/alice/AppData', is_dir: true }, true],
+        ['a folder in a folder', { name: 'trip', dirpath: '/alice/Projects', is_dir: true }, true],
+    ])('asks about links in %s only if they can be allowed there', async (_what, entry, asks) => {
+        puter.fs.stat.mockResolvedValueOnce(entry);
+        expect(await describe_(`fs:${FILE_UID}:link`) !== null).toBe(asks);
+    });
+
     it('describes a missing path only when it will be created', async () => {
         expect((await describe_('fs:/alice/.mail:write', { app_uid: CALENDAR, create: true })).html)
             .toBe('perm_fs_create_dir_write(name=.mail,path=/alice)');

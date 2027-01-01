@@ -190,6 +190,7 @@ export default suite('perms', {
         const { Resource, Access } = t.puter.perms;
         t.assert.equal(Resource.FS, 'fs');
         t.assert.equal(Access.WRITE, 'write');
+        t.assert.equal(Access.LINK, 'link');
 
         // The account owns its home, so nothing needs asking.
         const path = `${home(t)}/perms-suite-fs-${t.puter.randName()}.txt`;

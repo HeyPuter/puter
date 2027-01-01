@@ -615,8 +615,8 @@ describe('PermissionService (integration)', () => {
             const seen: string[] = [];
             permService.registerUserAppGrantValidator({
                 matches: (p) => p.startsWith(`${family}:`),
-                validate: ({ actor: a, permission }) => {
-                    seen.push(`${a.user?.uuid} ${permission}`);
+                validate: ({ actor: a, permission, appUid }) => {
+                    seen.push(`${a.user?.uuid} ${appUid} ${permission}`);
                     if (permission === refused)
                         throw Object.assign(new Error('no'), {
                             statusCode: 403,
@@ -629,6 +629,7 @@ describe('PermissionService (integration)', () => {
                     runWithContext({ actor }, () =>
                         permService.assertUserAppPermissionWritable(
                             actor,
+                            app.uid,
                             refused,
                         ),
                     ),
@@ -643,7 +644,9 @@ describe('PermissionService (integration)', () => {
                     ),
                 ).rejects.toMatchObject({ statusCode: 403 });
                 expect(
-                    emit.mock.calls.some(([key]) => key === 'permission.granted'),
+                    emit.mock.calls.some(
+                        ([key]) => key === 'permission.granted',
+                    ),
                 ).toBe(false);
             } finally {
                 emit.mockRestore();
@@ -664,9 +667,9 @@ describe('PermissionService (integration)', () => {
                 );
             }
             expect(seen).toEqual([
-                `${user.uuid} ${refused}`,
-                `${user.uuid} ${refused}`,
-                `${user.uuid} ${allowed}`,
+                `${user.uuid} ${app.uid} ${refused}`,
+                `${user.uuid} ${app.uid} ${refused}`,
+                `${user.uuid} ${app.uid} ${allowed}`,
             ]);
         });
 
@@ -3049,8 +3052,7 @@ describe('PermissionService — scan paths', () => {
     describe('issuer queries', () => {
         it('lists what an issuer granted a holder under several prefixes', async () => {
             const { row: issuer, actor: issuerActor } = await makeGroupedUser();
-            const { row: holder, actor: holderActor } =
-                await makeGroupedUser();
+            const { row: holder, actor: holderActor } = await makeGroupedUser();
             const prefix = `zztest:iss-${uuidv4()}`;
             const other = `zztest:iss-${uuidv4()}`;
             const userPerm = `${prefix}:ii:read`;

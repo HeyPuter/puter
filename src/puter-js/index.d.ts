@@ -348,6 +348,7 @@ export type {
     PermsCreateKind,
     PermsFolderName,
     PermsFolderRequest,
+    PermsFsAccess,
     PermsFsRequest,
     PermsKvShareAccess,
     PermsKvShareRequest,

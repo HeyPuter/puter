@@ -1245,7 +1245,7 @@ describe('links that need no account', () => {
         );
         expect(await share({ token }, file.uuid)).toMatchObject({
             status: 'error',
-            code: 'forbidden',
+            code: 'link_permission_required',
         });
         const rows = await env.server.clients.db.read(
             'SELECT * FROM `share` WHERE `fsentry_id` = ? AND `anyone` = 1',

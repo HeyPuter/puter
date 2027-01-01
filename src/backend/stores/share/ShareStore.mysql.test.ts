@@ -174,6 +174,111 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
             );
         });
 
+        it('lets an app change, sweep and delete only links it made', async () => {
+            const store = server.stores.share;
+            const entry = await makeEntry();
+            const write = (
+                issuerAppUid: string | null,
+                nonce: string | null,
+                expiresAt?: number | null,
+            ) =>
+                store.upsertAnyone({
+                    issuerUserId: owner.id,
+                    fsentryId: entry,
+                    mode: 'read',
+                    issuerAppUid,
+                    linkFolder: `folder-${nonce}`,
+                    noAccount: nonce
+                        ? { nonce, expiresAt, replace: true }
+                        : null,
+                });
+            const expiresAt = Date.now() + 60_000;
+            const made = await write('app-one', 'one');
+            expect(made).toMatchObject({
+                link_nonce: 'one',
+                expires_at: null,
+                data: { issuedByApp: 'app-one', linkFolder: 'folder-one' },
+            });
+            // The second writes what is there already.
+            for (let i = 0; i < 2; i++) {
+                expect(await write('app-one', 'two', expiresAt)).toMatchObject({
+                    uid: made!.uid,
+                    link_nonce: 'two',
+                    expires_at: expiresAt,
+                    data: { issuedByApp: 'app-one', linkFolder: 'folder-two' },
+                });
+            }
+            for (const nonce of ['three', null]) {
+                expect(await write('app-two', nonce)).toMatchObject({
+                    uid: made!.uid,
+                    link_nonce: 'two',
+                    expires_at: expiresAt,
+                    data: { issuedByApp: 'app-one', linkFolder: 'folder-two' },
+                });
+            }
+            expect(await store.getSharedFsentryIds([entry], owner.id)).toEqual(
+                new Map([
+                    [
+                        entry,
+                        {
+                            fsentry_id: entry,
+                            direct: false,
+                            data: { issuedByApp: 'app-one' },
+                        },
+                    ],
+                ]),
+            );
+
+            const swept = async (appUid: string) => {
+                const rows: { uid: string; fsentry_id: number }[] = [];
+                for await (const page of store.linksIssuedByApp(
+                    owner.id,
+                    appUid,
+                )) {
+                    rows.push(...page);
+                }
+                return rows;
+            };
+            const madeUnder = (appUid: string, folder: string) =>
+                store.hasLinkMadeUnder(owner.id, appUid, folder);
+            expect(await madeUnder('app-one', 'folder-two')).toBe(true);
+            expect(await madeUnder('app-one', 'folder-one')).toBe(false);
+            expect(await madeUnder('app-two', 'folder-two')).toBe(false);
+
+            const rows = await swept('app-one');
+            expect(rows.map((row) => row.uid)).toEqual([made!.uid]);
+            expect(await swept('app-two')).toEqual([]);
+            expect(
+                await store.deleteAnyone(entry, undefined, {
+                    appUid: 'app-two',
+                }),
+            ).toBe(false);
+            expect(
+                await store.deleteAnyone(entry, undefined, {
+                    endedBy: Date.now(),
+                }),
+            ).toBe(false);
+
+            expect(await write(null, 'four')).toMatchObject({
+                uid: made!.uid,
+                link_nonce: 'four',
+                data: {},
+            });
+            await store.deleteLinks(rows, 'app-one');
+            expect(await write('app-one', 'five')).toMatchObject({
+                uid: made!.uid,
+                link_nonce: 'four',
+                data: {},
+            });
+            expect(
+                await store.deleteAnyone(entry, undefined, { appUid: null }),
+            ).toBe(true);
+
+            const again = await write('app-one', null);
+            await store.deleteLinks([again as never], 'app-one');
+            expect(await store.getAnyone(entry, { primary: true })).toBeNull();
+        });
+
         it('waits for a change of owner underway, then refuses', async () => {
             const entry = await makeEntry();
             await conn.beginTransaction();

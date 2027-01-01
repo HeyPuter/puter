@@ -93,7 +93,9 @@ async function withdraw (rows) {
  * Gives another Puter user access to a file or directory. Relative paths
  * resolve against the app's root directory. `{ anyone: true }` opens the item
  * to anyone with the link instead: every signed-in account that names it, or
- * with `requireAccount: false`, anyone at all, read-only.
+ * with `requireAccount: false`, anyone at all, read-only. An app can do that in
+ * a folder the user allowed with `puter.perms.request('fs', { access: 'link' })`
+ * and otherwise gets `link_permission_required`.
  *
  * Resolves with one {@link Share} per recipient/item pair that succeeded. A
  * pair that fails — an unknown recipient, say — does not fail the others; its

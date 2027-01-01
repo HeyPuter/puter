@@ -1618,7 +1618,11 @@ export class FSEntryStore extends PuterStore {
         );
     }
 
-    async getEntriesByPaths(paths: string[]): Promise<Map<string, FSEntry>> {
+    /** `primary` reads past the cache and the replica. */
+    async getEntriesByPaths(
+        paths: string[],
+        { primary = false }: { primary?: boolean } = {},
+    ): Promise<Map<string, FSEntry>> {
         const normalizedPaths = Array.from(
             new Set(
                 paths
@@ -1632,9 +1636,11 @@ export class FSEntryStore extends PuterStore {
         }
 
         const missingPaths: string[] = [];
-        const cached = await this.#readEntriesFromCache(
-            normalizedPaths.map((path) => entryCacheKey('path', path)),
-        );
+        const cached = primary
+            ? []
+            : await this.#readEntriesFromCache(
+                  normalizedPaths.map((path) => entryCacheKey('path', path)),
+              );
         normalizedPaths.forEach((path, i) => {
             const entry = cached[i];
             if (entry) entriesByPath.set(path, entry);
@@ -1651,7 +1657,9 @@ export class FSEntryStore extends PuterStore {
                         return [];
                     }
                     const placeholders = chunk.map(() => '?').join(', ');
-                    const rows = (await this.clients.db.read(
+                    const rows = (await this.clients.db[
+                        primary ? 'pread' : 'read'
+                    ](
                         `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE path IN (${placeholders})`,
                         chunk,
                     )) as unknown as FSEntryRow[];
@@ -1675,19 +1683,39 @@ export class FSEntryStore extends PuterStore {
      * first, in one batched read off the per-path cache.
      */
     async getAncestors(path: string): Promise<FSEntry[]> {
-        const paths: string[] = [];
-        for (
-            let cursor = this.#normalizePath(path);
-            cursor !== '/';
-            cursor = pathPosix.dirname(cursor)
-        ) {
-            paths.push(cursor);
+        return (await this.getAncestorsByPaths([path])).get(path)!;
+    }
+
+    /** `getAncestors` of each path, in one batched read for all of them. */
+    async getAncestorsByPaths(
+        paths: string[],
+        opts: { primary?: boolean } = {},
+    ): Promise<Map<string, FSEntry[]>> {
+        const chains = new Map<string, string[]>();
+        for (const path of paths) {
+            const chain: string[] = [];
+            for (
+                let cursor = this.#normalizePath(path);
+                cursor !== '/';
+                cursor = pathPosix.dirname(cursor)
+            ) {
+                chain.push(cursor);
+            }
+            chains.set(path, chain);
         }
-        const byPath = await this.getEntriesByPaths(paths);
-        return paths.flatMap((p): FSEntry[] => {
-            const entry = byPath.get(p);
-            return entry ? [entry] : [];
-        });
+        const byPath = await this.getEntriesByPaths(
+            [...chains.values()].flat(),
+            opts,
+        );
+        return new Map(
+            [...chains].map(([path, chain]) => [
+                path,
+                chain.flatMap((p): FSEntry[] => {
+                    const entry = byPath.get(p);
+                    return entry ? [entry] : [];
+                }),
+            ]),
+        );
     }
 
     /** `getAncestors` as the `{ uid, path }` chain ACL descriptors walk. */
@@ -1810,8 +1838,12 @@ export class FSEntryStore extends PuterStore {
      * one connection per row on large id sets.
      *
      * Missing ids (no DB row) are simply absent from the returned map.
+     * `primary` reads past the cache and the replica.
      */
-    async getEntriesByIds(ids: number[]): Promise<Map<number, FSEntry>> {
+    async getEntriesByIds(
+        ids: number[],
+        { primary = false }: { primary?: boolean } = {},
+    ): Promise<Map<number, FSEntry>> {
         const result = new Map<number, FSEntry>();
         const uniqueIds = [
             ...new Set(
@@ -1823,9 +1855,11 @@ export class FSEntryStore extends PuterStore {
         if (uniqueIds.length === 0) return result;
 
         const missingIds: number[] = [];
-        const cached = await this.#readEntriesFromCache(
-            uniqueIds.map((id) => entryCacheKey('id', id)),
-        );
+        const cached = primary
+            ? []
+            : await this.#readEntriesFromCache(
+                  uniqueIds.map((id) => entryCacheKey('id', id)),
+              );
         uniqueIds.forEach((id, i) => {
             const entry = cached[i];
             // Same NULL-path-cache fallthrough as getEntryById/Uuid.
@@ -1842,7 +1876,7 @@ export class FSEntryStore extends PuterStore {
             async (chunk) => {
                 if (chunk.length === 0) return [];
                 const placeholders = chunk.map(() => '?').join(', ');
-                const rows = (await this.clients.db.read(
+                const rows = (await this.clients.db[primary ? 'pread' : 'read'](
                     `SELECT ${this.#selectFsentriesColumns()} FROM fsentries WHERE id IN (${placeholders})`,
                     chunk,
                 )) as unknown as FSEntryRow[];

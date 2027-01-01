@@ -5,6 +5,7 @@ const mockReq = vi.fn();
 vi.mock('./lib/req.js', () => ({ req: (...args) => mockReq(...args) }));
 
 const { check, request } = await import('./request.js');
+const { Access } = await import('./constants.js');
 
 const CHECK_ROUTE = '/auth/check-permissions';
 const ROOT_DIR_ROUTE = '/auth/request-app-root-dir';
@@ -148,6 +149,27 @@ describe('perms request(resource, details)', () => {
         expect(mod.puter.ui.requestPermission).toHaveBeenLastCalledWith({
             permission: `fs:${uid}:read`,
         });
+    });
+
+    it('asks to make links in a folder, for `fs` alone', async () => {
+        const mod = makeModule({ requestPermission: () => true });
+
+        expect(await request.call(mod, 'fs', {
+            path: '~/Photos',
+            access: Access.LINK,
+            create: 'dir',
+        })).toBe(true);
+        expect(mod.puter.ui.requestPermission).toHaveBeenLastCalledWith({
+            permission: 'fs:/alice/Photos:link',
+            create: 'dir',
+        });
+        for ( const [resource, details] of [
+            ['folder', { name: 'Pictures' }],
+            ['apps', {}],
+        ] ) {
+            await expect(request.call(mod, resource, { ...details, access: Access.LINK }))
+                .rejects.toMatchObject({ code: 'invalid_argument' });
+        }
     });
 
     it('escapes a colon in a path so the server splits it back', async () => {

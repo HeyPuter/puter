@@ -23,6 +23,7 @@ import type { puterServices } from '../index';
 import { PuterService } from '../types';
 import type { Actor } from '../../core/actor';
 import {
+    isAccountContext,
     isAppActor,
     isPlainUserActor,
     isSystemActor,
@@ -32,6 +33,7 @@ import { teamAllowsPublicAccess } from '../../core/teamPolicy.js';
 import { PermissionUtil } from '../permission/permissionUtil';
 import { MANAGE_PERM_PREFIX } from '../permission/consts';
 import {
+    FS_LINK_MODE,
     FS_MODES_ABOVE,
     aclAnswerableFsPermission,
     fsEntryPermission,
@@ -48,6 +50,7 @@ import { actorHasSubscription } from '../metering/enforcement';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
 import { withRedisLock } from '../../util/redisLock.js';
 import { normalizeAbsolutePath } from '../fs/resolveNode.js';
+import { appLinkFolders, appMayLinkAt } from '../share/appLinks.js';
 
 // -- Types ------------------------------------------------------------
 
@@ -391,11 +394,11 @@ export class ACLService extends PuterService {
      * signed-in account, at `read` or `write`. Honoured only while the owner's
      * plan covers link sharing, so a lapsed plan silences the link without
      * anyone having to find and withdraw it; a deployment with no plan gates
-     * honours it outright.
+     * honours it outright. One an app made stops with that app's grant too.
      */
     async #anyoneWithLinkAllows(
         actor: Actor,
-        ancestors: ReadonlyArray<{ uid: string }>,
+        ancestors: ReadonlyArray<{ uid: string; path: string }>,
         mode: AclMode,
     ): Promise<boolean> {
         // Authority over the node is never handed out this way, and there has
@@ -407,11 +410,38 @@ export class ACLService extends PuterService {
         const links = await this.stores.share.listAnyoneReaching(
             ancestors.map((ancestor) => ancestor.uid),
         );
-        const covering = links.find((link) =>
+        const covering = links.filter((link) =>
             FS_MODES_ABOVE[mode].some((above) => above === link.mode),
         );
-        if (!covering) return false;
-        return this.#planCoversLinkSharing(covering.ownerUserId);
+        const standing =
+            covering.find((link) => !link.appUid) ??
+            (await this.#standingAppLink(covering, ancestors));
+        if (!standing) return false;
+        return this.#planCoversLinkSharing(standing.ownerUserId);
+    }
+
+    /** One of `links`, all made by apps, that its app may still have there. */
+    async #standingAppLink<
+        T extends {
+            entryUuid: string;
+            ownerUserId: number;
+            appUid: string | null;
+        },
+    >(
+        links: T[],
+        ancestors: ReadonlyArray<{ uid: string; path: string }>,
+    ): Promise<T | undefined> {
+        const pathOf = new Map(ancestors.map(({ uid, path }) => [uid, path]));
+        if (links.length === 0) return undefined;
+        const folders = await appLinkFolders(
+            this.stores,
+            links.map((link) => ({
+                appUid: link.appUid!,
+                ownerId: link.ownerUserId,
+                path: pathOf.get(link.entryUuid)!,
+            })),
+        );
+        return links.find((_link, i) => folders[i] !== null);
     }
 
     /**
@@ -476,6 +506,19 @@ export class ACLService extends PuterService {
                 ? await this.stores.fsEntry.getEntryByUuid(target.uid)
                 : await this.stores.fsEntry.getEntryByPath(target.path!);
             if (!entry) return false;
+            if (target.mode === FS_LINK_MODE) {
+                if (!isAppActor(actor)) {
+                    return (
+                        isAccountContext(actor) &&
+                        entry.userId === actor.user.id
+                    );
+                }
+                return await appMayLinkAt(this.stores, {
+                    appUid: actor.effectiveApp!.uid,
+                    ownerId: actor.user.id!,
+                    path: entry.path,
+                });
+            }
             return await this.check(
                 actor,
                 this.fsDescriptor(entry.path),

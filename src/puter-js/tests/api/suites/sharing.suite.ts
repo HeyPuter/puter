@@ -87,6 +87,59 @@ export default suite('sharing', {
         t.assert.equal(closed.status, 404);
     },
 
+    'an app makes links where the user allowed it': async (t) => {
+        const name = `sharing-links-${Math.random().toString(36).slice(2, 8)}`;
+        const dir = `${home(t)}/${name}`;
+        const path = `${dir}/photo.txt`;
+        await t.puter.fs.mkdir(dir);
+        await t.puter.fs.write(path, 'from an app');
+        const app = await t.puter.apps.create(name, `https://example.com/${name}`);
+        const appUid = (app as unknown as { uid: string }).uid;
+
+        const asUser = async (route: string, body: Record<string, unknown>) => {
+            const response = await fetch(`${t.env.apiOrigin}${route}`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    authorization: `Bearer ${t.env.users.user.token}`,
+                },
+                body: JSON.stringify({ app_uid: appUid, ...body }),
+            });
+            t.assert.equal(response.status, 200);
+            return response.json();
+        };
+        const { token } = (await asUser('/auth/get-user-app-token', {})) as {
+            token: string;
+        };
+        await asUser('/auth/grant-user-app', { permission: `fs:${dir}:read` });
+
+        // setAuthToken keeps the app identity, so it is put back afterwards.
+        const sdk = t.puter as unknown as { appID?: string; appDataPath?: string };
+        const { appID, appDataPath } = sdk;
+        const recipient = { anyone: true } as const;
+        const link = { path: dir, access: 'link' } as const;
+        t.puter.setAuthToken(token);
+        try {
+            t.assert.equal(await t.puter.perms.check('fs', link), false);
+            const refused = (await t.assert.rejects(() =>
+                t.puter.fs.share(path, recipient, 'read'),
+            )) as { code?: string };
+            t.assert.equal(refused.code, 'link_permission_required');
+
+            await asUser('/auth/grant-user-app', { permission: `fs:${dir}:link` });
+            t.assert.equal(await t.puter.perms.request('fs', link), true);
+            const [share] = await t.puter.fs.share(path, recipient, 'read');
+            t.assert.equal(share.anyone, true);
+            t.assert.equal((await readAsOther(t, path)).status, 200);
+            const { revoked } = await t.puter.fs.unshare(path, recipient);
+            t.assert.equal(revoked, 1);
+        } finally {
+            t.puter.setAuthToken(t.env.users.user.token);
+            sdk.appID = appID;
+            sdk.appDataPath = appDataPath;
+        }
+    },
+
     'anyone with the link opens an item to another signed-in account': async (t) => {
         const path = scratch(t, 'anyone');
         await t.puter.fs.write(path, 'for anyone');

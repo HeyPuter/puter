@@ -774,8 +774,11 @@ function permission_icon_svg (icon) {
     return icons[icon] ?? icons.shield;
 }
 
-/** Access modes an `fs:` permission can ask for; anything else is not shown. */
-const FS_ACCESS_MODES = ['see', 'list', 'read', 'write'];
+/**
+ * Access modes an `fs:` permission can ask for; anything else is not shown.
+ * `link` lets the app make "anyone with the link" shares in a folder.
+ */
+const FS_ACCESS_MODES = ['see', 'list', 'read', 'write', 'link'];
 
 /** The uuids (v1-8, nil, max) the grant route accepts as an `fs:` uid. */
 const FS_UID_SHAPE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i;
@@ -934,9 +937,13 @@ async function get_fs_description (resource_id, mode, options) {
     const conflicts = (kind) => resource_id.startsWith('/')
         && (options.create === 'dir' || options.create === 'file')
         && options.create !== kind;
+    const icon_of = (kind) => {
+        if ( mode === 'link' ) return 'globe';
+        return kind === 'dir' ? 'folder' : 'file';
+    };
 
     const folder = await get_standard_folder_description(resource_id, mode);
-    if ( folder ) return conflicts('dir') ? null : { html: folder, icon: 'folder' };
+    if ( folder ) return conflicts('dir') ? null : { html: folder, icon: icon_of('dir') };
 
     let fsentry;
     try {
@@ -953,9 +960,10 @@ async function get_fs_description (resource_id, mode, options) {
     if ( fsentry ) {
         const kind = fsentry.is_dir ? 'dir' : 'file';
         if ( conflicts(kind) ) return null;
+        if ( mode === 'link' && ! await can_link_in(fsentry) ) return null;
         return {
             html: i18n(fs_access_key(kind, mode), { name: fsentry.name, path: fsentry.dirpath }),
-            icon: fsentry.is_dir ? 'folder' : 'file',
+            icon: icon_of(kind),
         };
     }
 
@@ -972,16 +980,36 @@ async function get_fs_description (resource_id, mode, options) {
     const name = segments[segments.length - 1];
     const dirpath = resource_id.slice(0, resource_id.lastIndexOf('/'));
     // An explicit `'dir'`/`'file'` wins; `create: true` falls back to the same
-    // basename heuristic the backend uses.
-    const kind = options.create === 'dir' || options.create === 'file'
-        ? options.create
-        : fsCreateKindFor(name);
-    const tier = mode === 'write' ? 'write' : 'read';
+    // basename heuristic the backend uses. Links are allowed by the folder, so
+    // a path the request asks to make links in is one, for its other lines too.
+    let kind = options.create;
+    if ( kind !== 'dir' && kind !== 'file' ) {
+        const link_permission = `fs:${escape_permission_component(resource_id)}:link`;
+        kind = mode === 'link' || options.permissions?.includes(link_permission)
+            ? 'dir'
+            : fsCreateKindFor(name);
+    }
+    if ( mode === 'link' && kind !== 'dir' ) return null;
+    const tier = mode === 'write' || mode === 'link' ? mode : 'read';
     return {
         html: i18n(`perm_fs_create_${kind}_${tier}`, { name, path: dirpath }),
-        icon: kind === 'dir' ? 'folder' : 'file',
+        icon: icon_of(kind),
         creates: true,
     };
+}
+
+/**
+ * Whether the grant route lets an app make links in this entry: a folder in the
+ * user's own home, but not the home, AppData or Trash itself.
+ */
+async function can_link_in (fsentry) {
+    if ( ! fsentry.is_dir ) return false;
+    const { username } = await puter.auth.whoami();
+    const [owner, top, ...rest] = `${fsentry.dirpath}/${fsentry.name}`
+        .split('/').filter(Boolean);
+    if ( owner !== username || ! top ) return false;
+    const folder = top.toLowerCase();
+    return folder !== 'trash' && (folder !== 'appdata' || rest.length > 0);
 }
 
 /** Whether a failed `puter.fs.stat` means the entry does not exist. */
@@ -1246,7 +1274,7 @@ async function get_app_exact (uid) {
  * null for anything else.
  *
  * @param {string} resource_id - The filesystem path or UUID
- * @param {string} mode - see, list, read, or write
+ * @param {string} mode - see, list, read, write, or link
  * @returns {Promise<string|null>}
  */
 async function get_standard_folder_description (resource_id, mode) {

@@ -45,6 +45,7 @@ describe('parseAppGrantablePermission', () => {
             { family: 'fs', target: '/alice/a\\b.txt', mode: 'read' },
         ],
         [`fs:/alice:list`, { family: 'fs', target: '/alice', mode: 'list' }],
+        [`fs:${FILE}:link`, { family: 'fs', target: FILE, mode: 'link' }],
         [`user:${ME}:email:read`, { family: 'email' }],
         [`apps-of-user:${ME}:read`, { family: 'apps', access: 'read' }],
         [
@@ -143,6 +144,8 @@ describe('parseAppGrantablePermission', () => {
         `fs:${FILE}`,
         `fs:${FILE}:delete`,
         `fs:${FILE}:read:extra`,
+        `fs:${FILE}:link:read`,
+        `manage:fs:${FILE}:link`,
         'fs:relative/path:read',
         'fs:not-a-uuid:read',
         // Another user's data.

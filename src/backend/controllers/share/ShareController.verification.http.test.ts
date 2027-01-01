@@ -18,6 +18,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { makeActor } from '../../core/actor.js';
 import {
     createTestUser,
     setupPuterTestEnv,
@@ -102,6 +103,33 @@ describe('share verification gate over HTTP', () => {
         expect(await res.json()).toMatchObject({
             code: 'phone_verification_required',
             factors: ['phone'],
+        });
+    });
+
+    it("turns away an unverified owner's app too, for a link", async () => {
+        const owner = await makeUser();
+        const file = await makeFile(owner);
+        const user = await env.server.stores.user.getByUsername(owner.username);
+        const app = await env.server.stores.app.create(
+            {
+                name: `gate-app-${crypto.randomUUID().slice(0, 8)}`,
+                title: 'Gate app',
+                index_url: `https://gate-${crypto.randomUUID()}.test/`,
+            },
+            { ownerUserId: user!.id },
+        );
+        const token = await env.server.services.auth.getUserAppToken(
+            makeActor({ user: user as never }),
+            app!.uid,
+        );
+        const res = await post('/share', token, {
+            recipients: [{ anyone: true }],
+            items: [{ uid: file.uid }],
+            mode: 'read',
+        });
+        expect(res.status).toBe(403);
+        expect(await res.json()).toMatchObject({
+            code: 'phone_verification_required',
         });
     });
 

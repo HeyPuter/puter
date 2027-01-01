@@ -224,6 +224,8 @@ export interface UserAppGrantValidator {
     validate: (input: {
         actor: Actor;
         permission: string;
+        /** The app being granted it. */
+        appUid: string;
     }) => Promise<void> | void;
 }
 

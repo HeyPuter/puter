@@ -81,8 +81,18 @@ export type FsAccessMode = (typeof FS_ACCESS_MODES)[number];
 export const isFsAccessMode = (value: unknown): value is FsAccessMode =>
     (FS_ACCESS_MODES as readonly unknown[]).includes(value);
 
+/**
+ * `fs:<folder>:link`: the user lets an app make "anyone with the link" shares
+ * in the folder. Not an access mode: no mode implies it, it implies none, and
+ * only `appLinkFolders` reads it.
+ */
+export const FS_LINK_MODE = 'link';
+
 /** The `fs:` scopes ACL answers; anything else keeps the permission scan. */
-const ACL_ANSWERABLE_MODES = new Set<string>(FS_ACCESS_MODES);
+const ACL_ANSWERABLE_MODES = new Set<string>([
+    ...FS_ACCESS_MODES,
+    FS_LINK_MODE,
+]);
 
 /**
  * The entry and mode of an `fs:` scope ACL answers, in either spelling, so the
