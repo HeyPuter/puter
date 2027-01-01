@@ -1163,6 +1163,8 @@ export class ShareStore extends PuterStore {
      * @param {string | null} [input.issuerAppUid] An app changes only a link it
      *   made: any other stays as it is and is what comes back. Without one, the
      *   link becomes the user's own.
+     * @param {string | null} [input.linkFolder] With an app: the uuid of the
+     *   folder whose grant lets it make this link.
      * @param {{
      *     nonce: string;
      *     expiresAt?: number | null;
@@ -1185,6 +1187,7 @@ export class ShareStore extends PuterStore {
         fsentryId,
         mode,
         issuerAppUid = null,
+        linkFolder = null,
         noAccount = null,
         prior: replaced = null,
     }) {
@@ -1193,7 +1196,10 @@ export class ShareStore extends PuterStore {
                 'upsertAnyone: issuerUserId, fsentryId and mode are required',
             );
         }
-        const data = JSON.stringify(this.#attribution(null, issuerAppUid));
+        const data = JSON.stringify({
+            ...this.#attribution(null, issuerAppUid),
+            ...(issuerAppUid && linkFolder ? { linkFolder } : {}),
+        });
         // The row lock makes this wait for a change of owner underway, so the
         // link is either refused or there for that change's cleanup. MariaDB
         // has no `FOR SHARE`.
@@ -1228,10 +1234,12 @@ export class ShareStore extends PuterStore {
             ['issuer_user_id', '?', [issuerUserId]],
             ['link_nonce', setNonce, nonceParams],
             ['expires_at', setExpiry, expiryParams],
+            // Last, as the rest ask whose link this is.
+            ['data', '?', [data]],
         ];
         const [onConflict, conflictParams] = issuerAppUid
             ? this.#updateIfIssuedBy(issuerAppUid, updates)
-            : this.#updateColumns([['data', '?', [data]], ...updates]);
+            : this.#updateColumns(updates);
         const written = await this.clients.db.write(
             'INSERT INTO `share` (`uid`, `issuer_user_id`, `recipient_email`, ' +
                 '`fsentry_id`, `anyone`, `mode`, `data`, `link_nonce`, ' +

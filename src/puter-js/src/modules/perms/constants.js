@@ -16,10 +16,11 @@ export const Resource = Object.freeze({
     TEAM_MEMBERS: 'teamMembers',
 });
 
-/** An access level. `WRITE` includes `READ`. */
+/** An access level. `WRITE` includes `READ`. `LINK` is for an `fs` folder only. */
 export const Access = Object.freeze({
     READ: 'read',
     WRITE: 'write',
+    LINK: 'link',
 });
 
 /** The special folders a `folder` request can name. */

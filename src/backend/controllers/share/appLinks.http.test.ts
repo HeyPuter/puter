@@ -267,7 +267,6 @@ describe('links an app makes', () => {
 
     it('makes both kinds of link in the folder and below it, to read', async () => {
         const { owner, app, dir, file } = await setup();
-        await grant(owner, app, [`fs:${dir.uuid}:write`]);
         const stranger = await makeUser('free');
 
         for (const item of [dir, file]) {
@@ -278,6 +277,7 @@ describe('links an app makes', () => {
             expect(await share(app, item, SIGNED_IN)).toMatchObject({
                 status: 'success',
                 anyone: true,
+                issued_by_app: app.uid,
             });
             expect(await opens(link.token)).toBe(false);
             expect(await canRead(stranger, item)).toBe(true);
@@ -289,12 +289,21 @@ describe('links an app makes', () => {
 
         await share(app, dir, SIGNED_IN);
         expect(await canRead(stranger, file)).toBe(true);
-        for (const recipient of [NO_ACCOUNT, SIGNED_IN]) {
-            expect(
-                await share(app, file, recipient, { mode: 'write' }),
-            ).toMatchObject({ status: 'error', code: 'invalid_mode' });
+        // Whether or not the app could write the file itself.
+        for (const holds of ['read', 'write']) {
+            await grant(owner, app, [`fs:${dir.uuid}:${holds}`]);
+            for (const recipient of [NO_ACCOUNT, SIGNED_IN]) {
+                expect(
+                    await share(app, file, recipient, { mode: 'write' }),
+                    `${holds} ${JSON.stringify(recipient)}`,
+                ).toMatchObject({ status: 'error', code: 'invalid_mode' });
+            }
         }
         expect(await linkRows(file)).toEqual([]);
+        // The user's own can still give write.
+        expect(
+            await share(owner, file, SIGNED_IN, { mode: 'write' }),
+        ).toMatchObject({ status: 'success', issued_by_app: null });
     });
 
     it('refuses an app without it, whatever else the app holds', async () => {
@@ -364,11 +373,15 @@ describe('links an app makes', () => {
     it('is granted by the owner of the folder in person', async () => {
         const { owner, app, dir } = await setup();
         const delegate = await makeUser();
-        await call(owner, 'POST', '/share', {
-            recipients: [delegate.username],
-            items: [{ uid: dir.uuid }],
-            mode: 'manage',
-        });
+        expect(
+            await share(
+                owner,
+                dir,
+                { username: delegate.username },
+                { mode: 'manage' },
+            ),
+        ).toMatchObject({ status: 'success' });
+        expect(await canRead(delegate, dir)).toBe(true);
         const theirApp = await makeApp(delegate);
         const permission = `fs:${dir.uuid}:link`;
         expect(await grant(delegate, theirApp, [permission])).toMatchObject({
@@ -494,6 +507,24 @@ describe('links an app makes', () => {
                 .status,
         ).toBe(200);
         expect((await entryAt(`${home}/my.photos`)).isDir).toBe(true);
+        // A name that looks like a file's, whichever entry comes last.
+        for (const [name, modes] of [
+            ['v1.0', ['link', 'read']],
+            ['v2.0', ['read', 'link']],
+        ] as const) {
+            expect(
+                await grant(
+                    owner,
+                    app,
+                    [
+                        `fs:${home}/Album:read`,
+                        ...modes.map((mode) => `fs:${home}/${name}:${mode}`),
+                    ],
+                    true,
+                ),
+            ).toEqual({ status: 200, body: {} });
+            expect((await entryAt(`${home}/${name}`)).isDir).toBe(true);
+        }
         const file = await writeFile(owner, 'Album/a.txt');
         expect(await opens((await makeLink(app, file)).token)).toBe(true);
     });
@@ -604,6 +635,37 @@ describe('links an app makes', () => {
         expect(await opens(made.token)).toBe(true);
     });
 
+    it('leaves a stopped or expired link as it was when the new one is refused', async () => {
+        const { owner, app, dir, file } = await setup();
+        const moved = await makeLink(app, file);
+        await move(owner, file, `/${owner.username}/Other`);
+        const second = await writeFile(owner, 'Photos/second.txt');
+        const expired = await makeLink(owner, second, {
+            expiresAt: Date.now() + 60_000,
+        });
+        vi.setSystemTime(Date.now() + 120_000);
+
+        const count = vi
+            .spyOn(env.server.stores.share, 'incrementDailyShareCount')
+            .mockResolvedValue(1e9);
+        try {
+            for (const [caller, item] of [
+                [owner, file],
+                [app, second],
+            ] as const) {
+                expect(await share(caller, item)).toMatchObject({
+                    code: 'share_daily_limit_reached',
+                });
+            }
+        } finally {
+            count.mockRestore();
+        }
+        expect(await linkRows(second)).toMatchObject([{ uid: expired.uid }]);
+        await move(owner, file, `${dir.path}/trip`);
+        settle();
+        expect(await opens(moved.token)).toBe(true);
+    });
+
     // -- The user's own limits -----------------------------------------
 
     it("keeps to the plan and the team's policy", async () => {
@@ -689,6 +751,165 @@ describe('links an app makes', () => {
         expect(await linkRows(file)).toHaveLength(1);
     });
 
+    it('keeps a link whose item moved out when another folder is taken back', async () => {
+        const { owner, app, dir, file, outside } = await setup();
+        const home = `/${owner.username}`;
+        const [other, third] = await Promise.all(
+            ['Third/c.txt', 'Fourth/d.txt'].map(async (path) => {
+                const entry = await writeFile(owner, path);
+                return entryAt(
+                    entry.path.slice(0, entry.path.lastIndexOf('/')),
+                );
+            }),
+        );
+        await allow(owner, app, other!);
+        await allow(owner, app, third!);
+        const link = await makeLink(app, file);
+        const swept = await makeLink(app, other!);
+        await move(owner, file, `${home}/Other`);
+
+        await takeBack(owner, app, `fs:${other!.uuid}:link`);
+        await vi.waitFor(async () =>
+            expect(await linkRows(other!)).toEqual([]),
+        );
+        await move(owner, file, dir.path);
+        settle();
+        expect(await opens(link.token)).toBe(true);
+        expect(await opens(swept.token)).toBe(false);
+
+        // In a folder that is itself taken back, it goes with the rest there.
+        await move(owner, file, third!.path);
+        settle();
+        expect(await opens(link.token)).toBe(true);
+        await takeBack(owner, app, `fs:${third!.uuid}:link`);
+        await vi.waitFor(async () => expect(await linkRows(file)).toEqual([]));
+
+        // So does one that is out of its folder when that one is taken back.
+        const photo = await writeFile(owner, 'Photos/e.txt');
+        const last = await makeLink(app, photo);
+        await move(owner, photo, `${home}/Other`);
+        await takeBack(owner, app, `fs:${dir.uuid}:link`);
+        await vi.waitFor(async () => expect(await linkRows(photo)).toEqual([]));
+        await allow(owner, app, await entryAt(`${home}/Other`));
+        settle();
+        expect(await opens(last.token)).toBe(false);
+        expect(await linkRows(outside)).toEqual([]);
+    });
+
+    it('keeps a link whose item moved out while its folder is in the Trash', async () => {
+        const { owner, app, dir, file, outside } = await setup();
+        const home = `/${owner.username}`;
+        const other = await entryAt(`${home}/Other`);
+        await allow(owner, app, other);
+        const link = await makeLink(app, file);
+        await makeLink(app, outside);
+        await move(owner, file, home);
+        await move(owner, dir, `${home}/Trash`);
+
+        await takeBack(owner, app, `fs:${other.uuid}:link`);
+        await vi.waitFor(async () =>
+            expect(await linkRows(outside)).toEqual([]),
+        );
+        expect(await linkRows(file)).toHaveLength(1);
+        await move(owner, dir, home);
+        await move(owner, file, `${home}/Photos`);
+        settle();
+        expect(await opens(link.token)).toBe(true);
+    });
+
+    it('drops no link for an item the replica does not have yet', async () => {
+        const { owner, app, dir, file } = await setup();
+        const sub = await entryAt(`${dir.path}/trip`);
+        const covered = await makeLink(app, file);
+        await makeLink(app, dir);
+        await allow(owner, app, sub);
+
+        const { db, redis } = env.server.clients;
+        await redis.flushall();
+        const read = db.read.bind(db);
+        const primary = vi.spyOn(db, 'pread').mockImplementation(read as never);
+        const lagging = vi
+            .spyOn(db, 'read')
+            .mockImplementation(async (sql: string, params?: unknown[]) =>
+                sql.includes('FROM fsentries')
+                    ? []
+                    : read(sql, params as never),
+            );
+        try {
+            await takeBack(owner, app, `fs:${dir.uuid}:link`);
+            await vi.waitFor(async () =>
+                expect(await linkRows(dir)).toEqual([]),
+            );
+        } finally {
+            lagging.mockRestore();
+            primary.mockRestore();
+            await redis.flushall();
+        }
+        settle();
+        expect(await linkRows(file)).toHaveLength(1);
+        expect(await opens(covered.token)).toBe(true);
+    });
+
+    it('opens no old address of a web app that was deleted and came back', async () => {
+        const owner = await makeUser();
+        const file = await writeFile(owner, 'Photos/a.txt');
+        const dir = await entryAt(`/${owner.username}/Photos`);
+        const origin = `https://link-${crypto.randomUUID()}.test`;
+        const permissions = [`fs:${dir.uuid}:read`, `fs:${dir.uuid}:link`];
+        // Opening the site for the user is what registers it as an app.
+        const allowSite = async () => {
+            const { body } = await call(
+                owner,
+                'POST',
+                '/auth/get-user-app-token',
+                { origin },
+            );
+            await grant(owner, { uid: body.app_uid }, permissions);
+            const app = await env.server.stores.app.getByUid(body.app_uid);
+            return { ...app!, token: body.token as string };
+        };
+        const before = await allowSite();
+        const link = await makeLink(before, file);
+        expect(await opens(link.token)).toBe(true);
+
+        await env.server.stores.app.delete(before.id);
+        const after = await allowSite();
+        expect(after.uid).toBe(before.uid);
+        settle();
+        expect(await opens(link.token)).toBe(false);
+        expect(await linkRows(file)).toEqual([]);
+    });
+
+    it('asks for its grants once for a listing, however many links are in it', async () => {
+        const { owner, app, dir } = await setup();
+        for (const name of ['one', 'two', 'three', 'four']) {
+            await writeFile(owner, `Photos/${name}/a.txt`);
+            await share(app, await entryAt(`${dir.path}/${name}`), SIGNED_IN);
+        }
+        const { permission, fsEntry } = env.server.stores;
+        const grants = vi.spyOn(permission, 'readUserAppPerms');
+        const folders = vi.spyOn(fsEntry, 'getAncestorsByPaths');
+        try {
+            for (const list of [
+                () => call(owner, 'POST', '/readdir', { path: dir.path }),
+                () => call(owner, 'GET', '/share/shared-by-me'),
+            ]) {
+                grants.mockClear();
+                folders.mockClear();
+                const { status, body } = await list();
+                expect(status).toBe(200);
+                expect((body.items ?? body).length).toBeGreaterThanOrEqual(4);
+                expect(grants).toHaveBeenCalledTimes(1);
+                expect(
+                    folders.mock.calls.filter(([paths]) => paths.length > 1),
+                ).toHaveLength(1);
+            }
+        } finally {
+            grants.mockRestore();
+            folders.mockRestore();
+        }
+    });
+
     it('stops while the item is out of the folder, and is not listed', async () => {
         const { owner, app, dir, file } = await setup();
         const stranger = await makeUser('free');
@@ -765,15 +986,16 @@ describe('links an app makes', () => {
         const { owner, app, dir, file } = await setup();
         const next = await makeUser();
         const link = await makeLink(app, file);
-        for (const entry of [dir, file]) {
-            await env.server.stores.fsEntry.updateEntry(entry.uuid, {
-                userId: next.id,
-            });
-        }
+        // The file stays the owner's, so only the folder can stop the link.
+        await env.server.stores.fsEntry.updateEntry(dir.uuid, {
+            userId: next.id,
+        });
         settle();
+        expect((await entryAt(file.path)).userId).toBe(owner.id);
         expect(await opens(link.token)).toBe(false);
-        expect((await share(app, file)).status).not.toBe('success');
-        expect(owner.id).not.toBe(next.id);
+        expect(await share(app, file)).toMatchObject({
+            code: 'link_permission_required',
+        });
     });
 
     // -- Workers and tokens --------------------------------------------

@@ -23,8 +23,10 @@ import type { AppStore } from '../../stores/app/AppStore.js';
 import type { FSEntry } from '../../stores/fs/FSEntry.js';
 import type { FSEntryStore } from '../../stores/fs/FSEntryStore.js';
 import type { PermissionStore } from '../../stores/permission/PermissionStore.js';
+import { runWithConcurrencyLimit } from '../../util/concurrency.js';
 import { isTrashedPath } from '../../util/hostedAppBacking.js';
 import {
+    appDataOwnerOf,
     closedAppDataOwners,
     isAppDataParent,
 } from '../permission/appDataScopes.js';
@@ -53,6 +55,12 @@ export const issuedByApp = (row: { data?: unknown }): string | null => {
     return typeof value === 'string' && value !== '' ? value : null;
 };
 
+/** The granted folder an app's link was made under, or null. */
+export const linkFolderOf = (row: { data?: unknown }): string | null => {
+    const value = (row.data as { linkFolder?: unknown } | null)?.linkFolder;
+    return typeof value === 'string' ? value : null;
+};
+
 /** The folder an `fs:<uid>:link` grant names, or null for any other. */
 export const linkGrantFolder = (permission: string): string | null => {
     const parsed = parseFsUidPermission(permission);
@@ -60,43 +68,109 @@ export const linkGrantFolder = (permission: string): string | null => {
 };
 
 interface AppLinkStores {
-    app: Pick<AppStore, 'getByUid' | 'getByUids'>;
-    fsEntry: Pick<FSEntryStore, 'getAncestors'>;
+    app: Pick<AppStore, 'getByUids'>;
+    fsEntry: Pick<FSEntryStore, 'getAncestorsByPaths'>;
     permission: Pick<PermissionStore, 'readUserAppPerms'>;
 }
 
+/** Where an app has a link share, or asks for one. */
+export interface AppLinkPlace {
+    appUid: string;
+    ownerId: number;
+    path: string;
+}
+
+/** Which of these folders the owner granted the app, wherever they are now. */
+export const grantedLinkFolders = async (
+    { permission }: Pick<AppLinkStores, 'permission'>,
+    ownerId: number,
+    appId: number,
+    folderUids: string[],
+    opts: { primary?: boolean } = {},
+): Promise<Set<string>> => {
+    const rows = await permission.readUserAppPerms(
+        ownerId,
+        appId,
+        folderUids.map((uid) => fsEntryPermission(uid, FS_LINK_MODE)),
+        opts,
+    );
+    return new Set(rows.flatMap((r) => linkGrantFolder(r.permission) ?? []));
+};
+
+/** Grant reads in flight at once, one per app and owner. */
+const GRANT_READ_CONCURRENCY = 8;
+
 /**
- * Whether `appUid` may have link shares on what `ownerId` keeps at `path`: the
- * owner granted it that folder or one above, and still owns the one granted.
- * Asked when a link is made and again on each use, so every read is cached.
+ * For each place, the nearest folder the owner granted the app and still owns,
+ * or null where the app may have no link shares. Asked when a link is made and
+ * again on each use, so every read is cached. `primary` reads folders and
+ * grants past the replica, for deciding what to delete.
  */
+export const appLinkFolders = async (
+    stores: AppLinkStores,
+    places: AppLinkPlace[],
+    { primary = false }: { primary?: boolean } = {},
+): Promise<(string | null)[]> => {
+    const paths = [...new Set(places.map((place) => place.path))];
+    const [apps, ancestors, closed] = await Promise.all([
+        stores.app.getByUids([...new Set(places.map((p) => p.appUid))]),
+        stores.fsEntry.getAncestorsByPaths(paths, { primary }),
+        closedAppDataOwners(stores.app, paths, ''),
+    ]);
+    // Nearest first, so the first one granted is the answer.
+    const candidates = places.map(({ appUid, ownerId, path }) => {
+        const dataOwner = appDataOwnerOf(path);
+        const offLimits =
+            isTrashedPath(path) ||
+            (dataOwner !== null &&
+                dataOwner !== appUid.toLowerCase() &&
+                closed.has(dataOwner));
+        return offLimits
+            ? []
+            : ancestors
+                  .get(path)!
+                  .filter((node) => node.isDir && node.userId === ownerId)
+                  .map((node) => node.uuid);
+    });
+
+    const keyOf = (place: AppLinkPlace) => `${place.ownerId}:${place.appUid}`;
+    const asked = new Map<string, { place: AppLinkPlace; uids: Set<string> }>();
+    places.forEach((place, i) => {
+        if (!apps.has(place.appUid) || candidates[i]!.length === 0) return;
+        const key = keyOf(place);
+        const entry = asked.get(key) ?? { place, uids: new Set() };
+        for (const uid of candidates[i]!) entry.uids.add(uid);
+        asked.set(key, entry);
+    });
+    const granted = new Map(
+        await runWithConcurrencyLimit(
+            [...asked],
+            GRANT_READ_CONCURRENCY,
+            async ([key, { place, uids }]) =>
+                [
+                    key,
+                    await grantedLinkFolders(
+                        stores,
+                        place.ownerId,
+                        apps.get(place.appUid)!.id,
+                        [...uids],
+                        { primary },
+                    ),
+                ] as const,
+        ),
+    );
+    return places.map(
+        (place, i) =>
+            candidates[i]!.find((uid) => granted.get(keyOf(place))?.has(uid)) ??
+            null,
+    );
+};
+
+/** Whether the app may have link shares in one place. */
 export const appMayLinkAt = async (
     stores: AppLinkStores,
-    appUid: string,
-    { ownerId, path }: { ownerId: number; path: string },
-): Promise<boolean> => {
-    if (isTrashedPath(path)) return false;
-    const [app, nodes] = await Promise.all([
-        stores.app.getByUid(appUid),
-        stores.fsEntry.getAncestors(path),
-    ]);
-    if (typeof app?.id !== 'number') return false;
-    const [grants, closed] = await Promise.all([
-        stores.permission.readUserAppPerms(
-            ownerId,
-            app.id,
-            nodes
-                .filter((node) => node.isDir && node.userId === ownerId)
-                .map((node) => fsEntryPermission(node.uuid, FS_LINK_MODE)),
-        ),
-        closedAppDataOwners(
-            stores.app,
-            nodes.map((node) => node.path),
-            app.uid,
-        ),
-    ]);
-    return grants.length > 0 && closed.size === 0;
-};
+    place: AppLinkPlace,
+): Promise<boolean> => (await appLinkFolders(stores, [place]))[0] !== null;
 
 /**
  * Refuses a grant of `fs:<uid>:link` unless `actor` is the folder's owner in

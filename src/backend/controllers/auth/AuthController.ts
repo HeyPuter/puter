@@ -4030,11 +4030,7 @@ if (window.opener) {
         // dialog reads a 4xx as "nothing was written" and skips its
         // withdrawal, so a partial commit leaves live access the user was
         // told they refused.
-        const plans: Array<{
-            entry: string;
-            path: string;
-            kind: FsCreateKind;
-        }> = [];
+        const plans: Array<{ path: string; kind: FsCreateKind }> = [];
         for (const entry of list) {
             await this.#prepareAppDataGrant(req.actor!, entry);
             const plan = await this.#planFsPathCreate(
@@ -4050,7 +4046,7 @@ if (window.opener) {
                         legacyCode: 'bad_request',
                     });
                 }
-                plans.push({ entry, ...plan });
+                plans.push(plan);
             } else {
                 // Nothing to create for this entry: the same pre-flight the
                 // rewrite always ran, measuring the width of the row it
@@ -4065,15 +4061,19 @@ if (window.opener) {
         }
 
         // Two entries in the same batch can name the same path (different
-        // modes on one `fs:` target); create it once, not once per entry.
-        const uniquePlans = [
-            ...new Map(plans.map((p) => [p.path, p])).values(),
-        ];
+        // modes on one `fs:` target); create it once, not once per entry, and
+        // as a directory if any of them needs one.
+        const targets = new Map<string, FsCreateKind>();
+        for (const { path, kind } of plans) {
+            if (kind === 'dir' || !targets.has(path)) targets.set(path, kind);
+        }
 
         const created: FSEntry[] = [];
         try {
-            for (const plan of uniquePlans) {
-                created.push(await this.#createGrantTarget(req.actor!, plan));
+            for (const [path, kind] of targets) {
+                created.push(
+                    await this.#createGrantTarget(req.actor!, { path, kind }),
+                );
             }
             for (const entry of list) {
                 await this.services.permission.grantUserAppPermission(

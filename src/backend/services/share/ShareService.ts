@@ -84,10 +84,13 @@ import { SubscriptionCache } from '../events/subscriptionCache.js';
 import { KV_SHARE_ACCESS_LEVELS, kvShareRoot } from '../kvShare/kvShares.js';
 import { PuterService } from '../types';
 import {
-    appMayLinkAt,
+    appLinkFolders,
     assertLinkGrantable,
+    grantedLinkFolders,
     issuedByApp,
+    linkFolderOf,
     linkGrantFolder,
+    type AppLinkPlace,
 } from './appLinks.js';
 import {
     isNoAccountLink,
@@ -472,7 +475,15 @@ export class ShareService extends PuterService {
         this.services.permission.registerUserAppGrantValidator({
             id: 'fs-link-folder',
             matches: (permission) => linkGrantFolder(permission) !== null,
-            validate: (grant) => assertLinkGrantable(this.stores, grant),
+            validate: async (grant) => {
+                await assertLinkGrantable(this.stores, grant);
+                // What an earlier grant left behind goes before this one counts,
+                // such as links of a deleted app that came back.
+                await this.#dropStoppedAppLinks(
+                    this.#requireUserId(grant.actor),
+                    grant.appUid,
+                );
+            },
         });
 
         this.clients.event.on(
@@ -594,10 +605,16 @@ export class ShareService extends PuterService {
         // again doesn't open an address handed out before.
         this.clients.event.on('permission.revoked', async (_key, data) => {
             if (!data?.appUid) return;
-            const gone = data.permissions ?? [data.permission ?? ''];
-            if (!gone.some((permission) => linkGrantFolder(permission))) return;
+            const folders = (
+                data.permissions ?? [data.permission ?? '']
+            ).flatMap((permission) => linkGrantFolder(permission) ?? []);
+            if (folders.length === 0) return;
             try {
-                await this.#dropStoppedAppLinks(data.holderUserId, data.appUid);
+                await this.#dropStoppedAppLinks(
+                    data.holderUserId,
+                    data.appUid,
+                    folders,
+                );
             } catch (err) {
                 console.warn(
                     '[ShareService] failed to drop the links of an app',
@@ -1172,9 +1189,12 @@ export class ShareService extends PuterService {
         // whether an email or username has an account. "Recipient does not
         // exist" may only be observed by someone entitled to share.
         const entry = await this.#resolveEntry(input, actor);
-        await this.#assertCanManage(actor, entry, mode);
-        // The recipient reads as a user, past the per-app opt-out.
         const app = actor.effectiveApp;
+        // An app never gives anyone with the link more than `read`, so that is
+        // the reach it needs: `#assertMayLinkShare` refuses the rest.
+        const linkWrite = app && input.recipient?.anyone && mode === 'write';
+        await this.#assertCanManage(actor, entry, linkWrite ? 'read' : mode);
+        // The recipient reads as a user, past the per-app opt-out.
         if (app && (await carriesClosedAppData(this.stores, entry, app.uid))) {
             throw new HttpError(
                 403,
@@ -3492,7 +3512,12 @@ export class ShareService extends PuterService {
                 { legacyCode: 'invalid_mode' },
             );
         }
-        await this.#assertMayLinkShare(actor, entry, issuerId, mode);
+        const linkFolder = await this.#assertMayLinkShare(
+            actor,
+            entry,
+            issuerId,
+            mode,
+        );
         // Such a link would never open: shortcuts aren't followed.
         if (
             noAccount &&
@@ -3516,9 +3541,10 @@ export class ShareService extends PuterService {
             // die, so a lagging replica can't be asked.
             primary: this.#hasPublicLinks(entry.userId),
         });
-        const prior = (await this.#clearStoppedLink(entry, found, appUid))
-            ? null
-            : found;
+        const prior =
+            found && (await this.#linkIsOver(entry, found, appUid))
+                ? null
+                : found;
         if (appUid && prior && issuedByApp(prior) !== appUid) {
             throw linkNotApps();
         }
@@ -3535,11 +3561,23 @@ export class ShareService extends PuterService {
             ? await this.#reserveRemodeQuota(issuerId)
             : await this.#reserveDailyQuota(issuerId);
         try {
+            if (found && !prior) {
+                // Only now that nothing refuses the request, since the old link
+                // could have worked again.
+                await this.stores.share.deleteAnyone(
+                    entry.id,
+                    entry.uuid,
+                    linkExpired(found)
+                        ? { endedBy: Date.now() }
+                        : { appUid: issuedByApp(found) },
+                );
+            }
             const row = await this.stores.share.upsertAnyone({
                 issuerUserId: issuerId,
                 fsentryId: entry.id,
                 mode,
                 issuerAppUid: appUid,
+                linkFolder,
                 noAccount: noAccount && {
                     nonce,
                     // Left out, the expiry it has by then stays.
@@ -3587,6 +3625,7 @@ export class ShareService extends PuterService {
                     row,
                     this.#maySeeLinkUrl(actor, entry, row),
                 ),
+                issuedByApp: issuedByApp(row),
                 isNew,
             };
         } catch (err) {
@@ -3627,77 +3666,118 @@ export class ShareService extends PuterService {
         rows: T[],
         nodeById: ReadonlyMap<number, FSEntry>,
     ): Promise<Set<T>> {
-        // One answer per app and folder, since a listing is often one folder.
-        const answers = new Map<string, Promise<boolean>>();
-        const stands = await Promise.all(
-            rows.map((row) => {
-                const appUid = issuedByApp(row);
-                if (!appUid) return true;
-                const entry = nodeById.get(Number(row.fsentry_id));
-                if (!entry) return false;
-                const path = entry.isDir
-                    ? entry.path
-                    : pathPosix.dirname(entry.path);
-                const key = `${appUid}:${entry.userId}:${path}`;
-                const answer =
-                    answers.get(key) ??
-                    appMayLinkAt(this.stores, appUid, {
-                        ownerId: entry.userId,
-                        path,
-                    });
-                answers.set(key, answer);
-                return answer;
-            }),
+        const standing = new Set<T>();
+        const byApps: { row: T; place: AppLinkPlace }[] = [];
+        for (const row of rows) {
+            const appUid = issuedByApp(row);
+            const entry = nodeById.get(Number(row.fsentry_id));
+            if (!appUid) standing.add(row);
+            else if (entry) {
+                byApps.push({ row, place: this.#linkPlace(appUid, entry) });
+            }
+        }
+        if (byApps.length === 0) return standing;
+        const folders = await appLinkFolders(
+            this.stores,
+            byApps.map(({ place }) => place),
         );
-        return new Set(rows.filter((_row, i) => stands[i]));
+        byApps.forEach(({ row }, i) => {
+            if (folders[i]) standing.add(row);
+        });
+        return standing;
+    }
+
+    /** A file's folder stands for it, so the files in one share a lookup. */
+    #linkPlace(appUid: string, entry: FSEntry): AppLinkPlace {
+        return {
+            appUid,
+            ownerId: entry.userId,
+            path: entry.isDir ? entry.path : pathPosix.dirname(entry.path),
+        };
     }
 
     /**
-     * Drop `row` if it is an app's link that stopped working, so the next one
-     * made here gets an address of its own. An app also clears one that has
-     * expired, whoever made it, since it can't write over it. True when it
-     * did.
+     * Whether a new link here starts over with an address of its own: this one
+     * is an app's and stopped working, or it expired and an app is asking,
+     * which can't write over a link it didn't make.
      */
-    async #clearStoppedLink(
+    async #linkIsOver(
         entry: FSEntry,
-        row: Pick<
-            OutboundShareRow,
-            'fsentry_id' | 'data' | 'expires_at'
-        > | null,
+        row: Pick<OutboundShareRow, 'fsentry_id' | 'data' | 'expires_at'>,
         appUid: string | null,
     ): Promise<boolean> {
-        if (!row) return false;
-        if (appUid && linkExpired(row)) {
-            await this.stores.share.deleteAnyone(entry.id, entry.uuid, {
-                endedBy: Date.now(),
-            });
-            return true;
-        }
+        if (appUid && linkExpired(row)) return true;
         const standing = await this.#standingLinks(
             [row],
             new Map([[entry.id, entry]]),
         );
-        if (standing.has(row)) return false;
-        await this.stores.share.deleteAnyone(entry.id, entry.uuid, {
-            appUid: issuedByApp(row),
-        });
-        return true;
+        return !standing.has(row);
     }
 
-    /** Drop the links `appUid` made for `ownerId` that it could not make now. */
-    async #dropStoppedAppLinks(ownerId: number, appUid: string): Promise<void> {
-        for await (const rows of this.stores.share.linksIssuedByApp(
-            ownerId,
-            appUid,
-        )) {
-            const nodeById = await this.stores.fsEntry.getEntriesByIds(
-                rows.map((row: OutboundShareRow) => Number(row.fsentry_id)),
+    /**
+     * Drop the links `appUid` made for `ownerId` that stopped with their grant:
+     * made under a folder no longer granted, or now in one of `revoked`. One
+     * whose item only left its folder stays, to work again once it is back.
+     */
+    async #dropStoppedAppLinks(
+        ownerId: number,
+        appUid: string,
+        revoked: string[] = [],
+    ): Promise<void> {
+        const { fsEntry, share } = this.stores;
+        // A replica that lags would make a good link look stopped.
+        const primary = { primary: true };
+        const app = await this.stores.app.getByUid(appUid);
+        for await (const rows of share.linksIssuedByApp(ownerId, appUid)) {
+            const folderUids = [
+                ...new Set(
+                    rows.flatMap(
+                        (row: OutboundShareRow) => linkFolderOf(row) ?? [],
+                    ),
+                ),
+            ];
+            const [nodeById, madeUnder, granted] = await Promise.all([
+                fsEntry.getEntriesByIds(
+                    rows.map((row: OutboundShareRow) => Number(row.fsentry_id)),
+                    primary,
+                ),
+                fsEntry.getEntriesByUuidsFromPrimary(folderUids),
+                app
+                    ? grantedLinkFolders(
+                          this.stores,
+                          ownerId,
+                          app.id,
+                          folderUids,
+                          primary,
+                      )
+                    : new Set<string>(),
+            ]);
+            const entries = [...nodeById.values(), ...madeUnder];
+            const places = entries.map((e) => this.#linkPlace(appUid, e));
+            const folders = await appLinkFolders(this.stores, places, primary);
+            // A granted folder counts even while it is in the Trash, as does one
+            // below a granted folder.
+            const allowed = new Set([
+                ...granted,
+                ...entries.filter((_e, i) => folders[i]).map((e) => e.uuid),
+            ]);
+            const ancestors = await fsEntry.getAncestorsByPaths(
+                revoked.length > 0 ? places.map(({ path }) => path) : [],
+                primary,
             );
-            const standing = await this.#standingLinks(rows, nodeById);
-            const stopped = rows.filter(
-                (row: OutboundShareRow) => !standing.has(row),
-            );
-            await this.stores.share.deleteLinks(stopped, appUid);
+            const inRevoked = (entry: FSEntry) =>
+                ancestors
+                    .get(this.#linkPlace(appUid, entry).path)
+                    ?.some((node) => revoked.includes(node.uuid));
+            const stopped = rows.filter((row: OutboundShareRow) => {
+                const entry = nodeById.get(Number(row.fsentry_id));
+                if (entry && allowed.has(entry.uuid)) return false;
+                return (
+                    !allowed.has(linkFolderOf(row) ?? '') ||
+                    Boolean(entry && inRevoked(entry))
+                );
+            });
+            await share.deleteLinks(stopped, appUid);
             for (const row of stopped) {
                 const entry = nodeById.get(Number(row.fsentry_id));
                 if (!entry) continue;
@@ -3742,36 +3822,36 @@ export class ShareService extends PuterService {
      * Link sharing is the owner's call, on and off alike. An app makes it only
      * where the owner granted `fs:<folder>:link`, and only to read. That grant
      * is the app's to use, not to pass on, so its access tokens are refused.
+     * Returns the folder an app was granted, or null for the owner.
      */
     async #assertMayLinkShare(
         actor: Actor,
         entry: FSEntry,
         userId: number,
         mode: AclMode = 'read',
-    ): Promise<void> {
+    ): Promise<string | null> {
         if (entry.userId !== userId) throw notOwnersLink();
         const appUid = this.#actingAppUid(actor);
-        if (appUid) {
-            const refuse = (legacyCode: string) =>
-                new HttpError(
-                    403,
-                    'An app cannot share with anyone with the link',
-                    { legacyCode },
-                );
-            if (isAccessTokenActor(actor)) throw refuse('forbidden');
-            const allowed = await appMayLinkAt(this.stores, appUid, {
-                ownerId: userId,
-                path: entry.path,
-            });
-            if (!allowed) throw refuse('link_permission_required');
-            if (mode !== 'read') {
-                throw new HttpError(
-                    400,
-                    'An app can only give anyone with the link read access',
-                    { legacyCode: 'invalid_mode' },
-                );
-            }
+        if (!appUid) return null;
+        const refuse = (legacyCode: string) =>
+            new HttpError(
+                403,
+                'An app cannot share with anyone with the link',
+                { legacyCode },
+            );
+        if (isAccessTokenActor(actor)) throw refuse('forbidden');
+        const [folder] = await appLinkFolders(this.stores, [
+            { appUid, ownerId: userId, path: entry.path },
+        ]);
+        if (!folder) throw refuse('link_permission_required');
+        if (mode !== 'read') {
+            throw new HttpError(
+                400,
+                'An app can only give anyone with the link read access',
+                { legacyCode: 'invalid_mode' },
+            );
         }
+        return folder;
     }
 
     /** One grant, resolved per member at scan time; one unit of quota. */

@@ -50,7 +50,7 @@ import { actorHasSubscription } from '../metering/enforcement';
 import { runWithConcurrencyLimitSettled } from '../../util/concurrency.js';
 import { withRedisLock } from '../../util/redisLock.js';
 import { normalizeAbsolutePath } from '../fs/resolveNode.js';
-import { appMayLinkAt } from '../share/appLinks.js';
+import { appLinkFolders, appMayLinkAt } from '../share/appLinks.js';
 
 // -- Types ------------------------------------------------------------
 
@@ -432,15 +432,16 @@ export class ACLService extends PuterService {
         ancestors: ReadonlyArray<{ uid: string; path: string }>,
     ): Promise<T | undefined> {
         const pathOf = new Map(ancestors.map(({ uid, path }) => [uid, path]));
-        const stands = await Promise.all(
-            links.map((link) =>
-                appMayLinkAt(this.stores, link.appUid!, {
-                    ownerId: link.ownerUserId,
-                    path: pathOf.get(link.entryUuid)!,
-                }),
-            ),
+        if (links.length === 0) return undefined;
+        const folders = await appLinkFolders(
+            this.stores,
+            links.map((link) => ({
+                appUid: link.appUid!,
+                ownerId: link.ownerUserId,
+                path: pathOf.get(link.entryUuid)!,
+            })),
         );
-        return links.find((_link, i) => stands[i]);
+        return links.find((_link, i) => folders[i] !== null);
     }
 
     /**
@@ -512,11 +513,11 @@ export class ACLService extends PuterService {
                         entry.userId === actor.user.id
                     );
                 }
-                return await appMayLinkAt(
-                    this.stores,
-                    actor.effectiveApp!.uid,
-                    { ownerId: actor.user.id!, path: entry.path },
-                );
+                return await appMayLinkAt(this.stores, {
+                    appUid: actor.effectiveApp!.uid,
+                    ownerId: actor.user.id!,
+                    path: entry.path,
+                });
             }
             return await this.check(
                 actor,

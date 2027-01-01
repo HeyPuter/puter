@@ -84,7 +84,7 @@ export const isFsAccessMode = (value: unknown): value is FsAccessMode =>
 /**
  * `fs:<folder>:link`: the user lets an app make "anyone with the link" shares
  * in the folder. Not an access mode: no mode implies it, it implies none, and
- * only `appMayLinkAt` reads it.
+ * only `appLinkFolders` reads it.
  */
 export const FS_LINK_MODE = 'link';
 

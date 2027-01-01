@@ -980,10 +980,14 @@ async function get_fs_description (resource_id, mode, options) {
     const name = segments[segments.length - 1];
     const dirpath = resource_id.slice(0, resource_id.lastIndexOf('/'));
     // An explicit `'dir'`/`'file'` wins; `create: true` falls back to the same
-    // basename heuristic the backend uses. Links are allowed by the folder.
+    // basename heuristic the backend uses. Links are allowed by the folder, so
+    // a path the request asks to make links in is one, for its other lines too.
     let kind = options.create;
     if ( kind !== 'dir' && kind !== 'file' ) {
-        kind = mode === 'link' ? 'dir' : fsCreateKindFor(name);
+        const link_permission = `fs:${escape_permission_component(resource_id)}:link`;
+        kind = mode === 'link' || options.permissions?.includes(link_permission)
+            ? 'dir'
+            : fsCreateKindFor(name);
     }
     if ( mode === 'link' && kind !== 'dir' ) return null;
     const tier = mode === 'write' || mode === 'link' ? mode : 'read';

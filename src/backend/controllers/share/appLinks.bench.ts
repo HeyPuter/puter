@@ -6,6 +6,7 @@ import { makeActor } from '../../core/actor.js';
 const RUNS = 9;
 
 describe('links an app makes', () => {
+    let folder = '';
     /** Links to a folder each, in one the user allowed. */
     const links: string[] = [];
 
@@ -25,6 +26,7 @@ describe('links an app makes', () => {
         const album = await fs.mkdir(owner!.id, {
             path: `/${username}/Documents/album`,
         });
+        folder = album.path;
         for (const mode of ['read', 'link']) {
             await permission.grantUserAppPermission(
                 actor,
@@ -63,5 +65,9 @@ describe('links an app makes', () => {
         const link = links.shift();
         await env.request(`/share/public/${link}`);
         await env.request(`/share/public/${link}/items`);
+    });
+
+    env.scenario('list a folder of folders an app made links to', async () => {
+        await env.request('/readdir', { json: { path: folder } });
     });
 });

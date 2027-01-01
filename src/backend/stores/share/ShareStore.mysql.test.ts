@@ -187,6 +187,7 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
                     fsentryId: entry,
                     mode: 'read',
                     issuerAppUid,
+                    linkFolder: `folder-${nonce}`,
                     noAccount: nonce
                         ? { nonce, expiresAt, replace: true }
                         : null,
@@ -196,7 +197,7 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
             expect(made).toMatchObject({
                 link_nonce: 'one',
                 expires_at: null,
-                data: { issuedByApp: 'app-one' },
+                data: { issuedByApp: 'app-one', linkFolder: 'folder-one' },
             });
             // The second writes what is there already.
             for (let i = 0; i < 2; i++) {
@@ -204,6 +205,7 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
                     uid: made!.uid,
                     link_nonce: 'two',
                     expires_at: expiresAt,
+                    data: { issuedByApp: 'app-one', linkFolder: 'folder-two' },
                 });
             }
             for (const nonce of ['three', null]) {
@@ -211,7 +213,7 @@ describe.skipIf(!process.env.PUTER_TEST_MYSQL_PORT)(
                     uid: made!.uid,
                     link_nonce: 'two',
                     expires_at: expiresAt,
-                    data: { issuedByApp: 'app-one' },
+                    data: { issuedByApp: 'app-one', linkFolder: 'folder-two' },
                 });
             }
             expect(await store.getSharedFsentryIds([entry], owner.id)).toEqual(

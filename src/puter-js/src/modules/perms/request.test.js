@@ -5,6 +5,7 @@ const mockReq = vi.fn();
 vi.mock('./lib/req.js', () => ({ req: (...args) => mockReq(...args) }));
 
 const { check, request } = await import('./request.js');
+const { Access } = await import('./constants.js');
 
 const CHECK_ROUTE = '/auth/check-permissions';
 const ROOT_DIR_ROUTE = '/auth/request-app-root-dir';
@@ -155,7 +156,7 @@ describe('perms request(resource, details)', () => {
 
         expect(await request.call(mod, 'fs', {
             path: '~/Photos',
-            access: 'link',
+            access: Access.LINK,
             create: 'dir',
         })).toBe(true);
         expect(mod.puter.ui.requestPermission).toHaveBeenLastCalledWith({
@@ -166,7 +167,7 @@ describe('perms request(resource, details)', () => {
             ['folder', { name: 'Pictures' }],
             ['apps', {}],
         ] ) {
-            await expect(request.call(mod, resource, { ...details, access: 'link' }))
+            await expect(request.call(mod, resource, { ...details, access: Access.LINK }))
                 .rejects.toMatchObject({ code: 'invalid_argument' });
         }
     });

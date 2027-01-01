@@ -320,7 +320,8 @@ export class PublicLinkService extends PuterService {
         if (!appUid) return true;
         const root = await entry;
         if (!root) return false;
-        return appMayLinkAt(this.stores, appUid, {
+        return appMayLinkAt(this.stores, {
+            appUid,
             ownerId: root.userId,
             path: root.path,
         });

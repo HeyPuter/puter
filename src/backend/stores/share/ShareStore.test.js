@@ -758,13 +758,17 @@ describe('ShareStore', () => {
 
             it('lets the app that made one change it, and no other app', async () => {
                 const entry = await makeEntry(issuer);
-                const made = await link(entry, 'app-one', { noAccount: NONCE });
+                const made = await link(entry, 'app-one', {
+                    noAccount: NONCE,
+                    linkFolder: 'folder-one',
+                });
                 expect(await appOf(entry)).toBe('app-one');
 
                 const expiresAt = Date.now() + 60_000;
                 expect(
                     await link(entry, 'app-one', {
                         noAccount: { nonce: 'n2', replace: true, expiresAt },
+                        linkFolder: 'folder-two',
                     }),
                 ).toMatchObject({
                     uid: made.uid,
@@ -777,13 +781,14 @@ describe('ShareStore', () => {
                     await link(entry, 'app-two', {
                         mode: 'write',
                         noAccount: { nonce: 'n3', replace: true },
+                        linkFolder: 'folder-three',
                     }),
                 ).toMatchObject({
                     uid: made.uid,
                     mode: 'read',
                     link_nonce: 'n2',
                     expires_at: expiresAt,
-                    data: { issuedByApp: 'app-one' },
+                    data: { issuedByApp: 'app-one', linkFolder: 'folder-two' },
                 });
                 expect(await link(entry, 'app-two')).toMatchObject({
                     link_nonce: 'n2',

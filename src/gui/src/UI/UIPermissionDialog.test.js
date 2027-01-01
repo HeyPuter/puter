@@ -426,6 +426,13 @@ describe('UIPermissionDialog permission descriptions', () => {
                 creates: true,
             });
         }
+        // So is the same path in the lines beside it, and no other path.
+        const permissions = ['fs:/alice/my.photos:link', 'fs:/alice/my.photos:read', 'fs:/alice/a.txt:read'];
+        expect((await describe_permissions({ app_uid: CALENDAR, create: true, permissions })).map(d => d.html)).toEqual([
+            'perm_fs_create_dir_link(name=my.photos,path=/alice)',
+            'perm_fs_create_dir_read(name=my.photos,path=/alice)',
+            'perm_fs_create_file_read(name=a.txt,path=/alice)',
+        ]);
         expect(await describe_('fs:/alice/my.photos:link', { app_uid: CALENDAR, create: 'file' })).toBeNull();
         expect(await describe_('fs:/alice/my.photos:link', { app_uid: CALENDAR, create: false })).toBeNull();
     });
