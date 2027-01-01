@@ -13,8 +13,9 @@ This method withdraws a user's access to a file or directory.
 > out of reach, and `listShared()` shows an app only the shares it can reach.
 > Shares an app creates are attributed to the user and carry `issuedByApp`, so
 > the owner can tell them apart in [`getShares()`](/FS/getShares/) — and those
-> are the only ones an app can list or withdraw on an item. Opening an item to
-> anyone with the link is the owner's own call, never an app's.
+> are the only ones an app can list or withdraw on an item. An app can open an
+> item to anyone with the link only in a folder the user allowed it for. See
+> [Links an app makes](/FS/share/#links-an-app-makes).
 
 ## Syntax
 
@@ -81,7 +82,8 @@ The codes a refused pair carries, in `failed` or on a rejection:
 | `code` | Meaning |
 | --- | --- |
 | `team_share` | You tried to leave an item you hold only through a team. That access is the team's grant, not yours to drop; ask whoever shared it with the team, or leave the team. If you also hold a share of your own, leaving drops that one and succeeds. |
-| `forbidden` | You may not withdraw shares of this item, or you tried to close its "anyone with the link" share, which only the owner may do, in person rather than through an app. |
+| `forbidden` | You may not withdraw shares of this item, or you tried to close the "anyone with the link" share of an item you don't own. |
+| `link_permission_required` | An app tried to close the item's "anyone with the link" share, and the user hasn't allowed it for the folder. See [Links an app makes](/FS/share/#links-an-app-makes). |
 | `subject_does_not_exist` | No such item, or you cannot see it. It is listed in `failed` and never causes a rejection on its own. |
 | `user_does_not_exist` | The username has no account. It is listed in `failed` and never causes a rejection on its own. |
 | `team_not_found` | No team has that uid. |
