@@ -190,7 +190,7 @@ if ( allowed.every(Boolean) ) {
 - An app sees the `url` of the links it made, and can change and stop only those. If the item has a link from the user or another app, `share()` rejects with `link_exists`.
 - The user can see and stop every link. If the user shares an item that already has a link from an app, the link keeps its `url` and becomes the user's.
 - The links count as the user's own, so the user needs a paid plan and their team has to allow public links.
-- When the user takes the permission back or removes the app, the links it made are deleted. Allowing it again doesn't bring them back.
+- When the user takes the permission back for a folder or removes the app, the links it made there are deleted. Allowing it again doesn't bring them back.
 - A link stops working while its item is outside the folder, and works again if the item is moved back. Moving or renaming the folder itself changes nothing.
 - An app's [workers](/Workers/) can use the permission. Access tokens can't.
 
