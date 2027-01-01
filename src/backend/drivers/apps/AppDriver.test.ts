@@ -3226,6 +3226,14 @@ describe('AppDriver.select query-count regression', () => {
     it('keeps index_url / subdomains / per-app-uid query counts constant from 3 apps to 30 apps', async () => {
         const actor3 = await makeMixedApps(3);
         const actor30 = await makeMixedApps(30);
+        // Lists of apps written moments ago come from the primary; these count a settled select.
+        await Promise.all(
+            [actor3.user!.id, actor30.user!.id, 'all'].map((scope) =>
+                server.clients.redis.del(
+                    `apps:hosted:v1:changed:${scope}:deleted`,
+                ),
+            ),
+        );
 
         const small = await countQueriesForSelect(actor3);
         const large = await countQueriesForSelect(actor30);

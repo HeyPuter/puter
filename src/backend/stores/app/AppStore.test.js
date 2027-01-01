@@ -587,6 +587,14 @@ describe('AppStore CRUD and cache invalidation', () => {
 
     const freshName = () => `crud-${Math.random().toString(36).slice(2, 10)}`;
 
+    /** Lets these scopes' lists be cached again, as they are once a replica's lag has passed. */
+    const afterReplicaLag = (...scopes) =>
+        Promise.all(
+            scopes.map((scope) =>
+                redis.del(`apps:hosted:v1:changed:${scope}:deleted`),
+            ),
+        );
+
     const createApp = async (fields = {}, opts = { ownerUserId: OWNER }) => {
         const name = fields.name ?? freshName();
         return appStore.create(
@@ -1324,6 +1332,7 @@ describe('AppStore CRUD and cache invalidation', () => {
                 ownerUserId: cacheOwner,
             },
         );
+        await afterReplicaLag(cacheOwner);
 
         expect(
             (await appStore.list({ ownerUserId: cacheOwner }))[0].title,
@@ -1353,6 +1362,7 @@ describe('AppStore CRUD and cache invalidation', () => {
                 ownerUserId: keepOwner,
             },
         );
+        await afterReplicaLag(keepOwner);
         await appStore.list({ ownerUserId: keepOwner });
 
         await db.write('UPDATE `apps` SET `title` = ? WHERE `id` = ?', [
@@ -1371,6 +1381,7 @@ describe('AppStore CRUD and cache invalidation', () => {
     it('falls back to the database when the cached list payload is corrupt', async () => {
         const badOwner = 4500;
         await createApp({ title: 'Recovered' }, { ownerUserId: badOwner });
+        await afterReplicaLag(badOwner);
         await appStore.list({ ownerUserId: badOwner });
 
         const generation = await redis.get(`apps:list:gen:${badOwner}`);
@@ -1384,6 +1395,7 @@ describe('AppStore CRUD and cache invalidation', () => {
 
     it('drops an unscoped cached list when any app changes', async () => {
         const app = await createApp({ title: 'Unscoped' });
+        await afterReplicaLag(OWNER, 'all');
         const find = async () =>
             (await appStore.list({ afterId: app.id - 1, limit: 1 }))[0];
 
@@ -1573,6 +1585,31 @@ describe('AppStore CRUD and cache invalidation', () => {
         );
         expect(bootstrapped?.uid).toBe(uid);
         expect((await cachedByUid(uid))?.index_url).toBe(origin);
+    });
+
+    it("lists an app the replica doesn't have yet, and caches no list without it", async () => {
+        const owner = 4790;
+        const app = await withLaggingReplica([], () =>
+            createApp({ title: 'Fresh' }, { ownerUserId: owner }),
+        );
+
+        const [byOwner, byName] = await withLaggingReplica([], () =>
+            Promise.all([
+                appStore.list({ ownerUserId: owner }),
+                appStore.list({ name: app.name }),
+            ]),
+        );
+        expect(byOwner.map((row) => row.uid)).toEqual([app.uid]);
+        expect(byName.map((row) => row.uid)).toEqual([app.uid]);
+
+        // Once the lag has passed, nothing stale was left to serve.
+        await afterReplicaLag(owner, 'all');
+        expect(
+            (await appStore.list({ ownerUserId: owner })).map((row) => row.uid),
+        ).toEqual([app.uid]);
+        expect(
+            (await appStore.list({ name: app.name })).map((row) => row.uid),
+        ).toEqual([app.uid]);
     });
 
     it('returns the updated app and prevents replica cache refills', async () => {
