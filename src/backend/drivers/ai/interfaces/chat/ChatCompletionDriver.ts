@@ -117,7 +117,7 @@ import {
     isToolChoice,
     toolChoiceFromWire,
 } from '../../protocols/openaiCompatible/openaiParams.js';
-import { assertScalarOptions } from '../../shared/scalarOptions.js';
+import { assertScalarOptions } from '../../../../util/scalarOptions.js';
 import { loggedParameters } from '../../shared/mediaLog.js';
 import { catalogPrice } from '../../shared/catalogPrice.js';
 import {

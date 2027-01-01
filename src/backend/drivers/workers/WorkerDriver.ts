@@ -54,6 +54,7 @@ import {
 } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
 import { assertRentedUnitRoom } from '../../util/rentedUnits.js';
+import { assertScalarOptions } from '../../util/scalarOptions.js';
 import { loadFileInput } from '../util/fileInput.js';
 import {
     normalizeLimit,
@@ -452,6 +453,7 @@ export class WorkerDriver extends PuterDriver {
         [INTERNAL_ADMISSION_BYPASS]?: boolean;
         [INTERNAL_DEPLOY_TARGET]?: InternalDeployTarget;
     }): Promise<unknown> {
+        assertScalarOptions(args, ['workerName', 'filePath', 'appId']);
         const actor = requireContextUserActor();
         const skipAdmission = args[INTERNAL_ADMISSION_BYPASS] === true;
         const deployTarget = this.#validateDeployTarget(
@@ -752,6 +754,7 @@ export class WorkerDriver extends PuterDriver {
 
     /** Tear down the caller's worker; a refused edge delete is a 502. */
     async destroy(args: Record<string, unknown>): Promise<unknown> {
+        assertScalarOptions(args, ['workerName']);
         const actor = requireContextUserActor();
         assertActorEmailVerified(actor, this.config);
         const workerName = String(args.workerName ?? '').toLowerCase();
@@ -1361,7 +1364,16 @@ export class WorkerDriver extends PuterDriver {
         if (!ownApp) {
             // Root session: bind to whatever it names. A miss is asked of the
             // primary, since a binding with no id leaves the row unowned by
-            // any app. A uid unknown there still mints a token.
+            // any app. A uid unknown there still mints a token, which can
+            // only carry an `app-` uid.
+            if (
+                typeof requestedAppUid === 'string' &&
+                !requestedAppUid.startsWith('app-')
+            ) {
+                throw new HttpError(400, '`appId` must be an app uid', {
+                    legacyCode: 'bad_request',
+                });
+            }
             app ??= await this.stores.app.getByUid(requestedAppUid, {
                 primary: true,
             });

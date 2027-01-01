@@ -18,7 +18,7 @@
  */
 
 import { HttpError } from '../../../../../core/http/HttpError.js';
-import { convertsToText } from '../../../shared/scalarOptions.js';
+import { convertsToText } from '../../../../../util/scalarOptions.js';
 import {
     closestAspectRatio,
     expandAspectRatio,

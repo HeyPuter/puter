@@ -18,7 +18,7 @@
  */
 
 import { HttpError } from '@heyputer/backend/src/core/http';
-import { convertsToText } from '../../../shared/scalarOptions.js';
+import { convertsToText } from '../../../../../util/scalarOptions.js';
 
 /**
  * Normalizes a single message into a standardized format with role and content

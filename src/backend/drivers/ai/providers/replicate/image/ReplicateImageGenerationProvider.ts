@@ -31,7 +31,7 @@ import sharp from 'sharp';
 import type { Actor } from '../../../../../core/actor.js';
 import { Context } from '../../../../../core/context.js';
 import { HttpError } from '../../../../../core/http/HttpError.js';
-import { convertsToText } from '../../../shared/scalarOptions.js';
+import { convertsToText } from '../../../../../util/scalarOptions.js';
 import { insufficientCreditsError } from '../../../../../services/metering/enforcement.js';
 import {
     type CreditHold,

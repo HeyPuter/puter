@@ -54,6 +54,7 @@ import { expandTildePath } from '../../services/fs/resolveNode.js';
 import { awaitLater } from '../../util/concurrency.js';
 import { isUniqueViolation } from '../../util/dbError.js';
 import { buildHostedSubdomainIndexUrlCandidates } from '../../util/hostedAppBacking.js';
+import { assertScalarOptions } from '../../util/scalarOptions.js';
 import { WORKER_SUBDOMAIN_PREFIX } from '../../stores/subdomain/SubdomainStore.js';
 import {
     normalizeLimit,
@@ -520,10 +521,12 @@ export class SubdomainDriver extends PuterDriver {
     async #resolveAny(
         args: Record<string, unknown>,
     ): Promise<Record<string, unknown> | null> {
+        assertScalarOptions(args, ['uid']);
         if (args.uid) return this.stores.subdomain.getByUuid(String(args.uid));
         const id = args.id as Record<string, unknown> | string | undefined;
         if (typeof id === 'string') return this.stores.subdomain.getByUuid(id);
         if (id && typeof id === 'object') {
+            assertScalarOptions(id, ['uid', 'subdomain']);
             if (id.uid) return this.stores.subdomain.getByUuid(String(id.uid));
             if (id.subdomain)
                 return this.stores.subdomain.getBySubdomain(
@@ -567,6 +570,7 @@ export class SubdomainDriver extends PuterDriver {
 
     /** The entry a client's `root_dir` names. Access is checked separately. */
     async #rootDirEntry(raw: unknown, actor: Actor): Promise<FSEntry> {
+        assertScalarOptions({ root_dir: raw }, ['root_dir']);
         const path = expandTildePath(String(raw), actor.user?.username);
         if (path.trim().length === 0) {
             throw new HttpError(400, 'The `root_dir` folder path is empty', {

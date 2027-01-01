@@ -17,7 +17,7 @@
  * along with Puter. If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { HttpError } from '../../../core/http/HttpError.js';
+import { HttpError } from '../core/http/HttpError.js';
 
 /**
  * False for a value such as `{ "toString": null }`, which throws when code

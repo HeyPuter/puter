@@ -917,3 +917,24 @@ describe('NotificationDriver displayed notification catch-up', () => {
         expect(await withActor(actor, () => driver.select({ uids: [] }))).toEqual([]);
     });
 });
+
+describe('NotificationDriver arguments that are not text', () => {
+    it('refuses them with 400', async () => {
+        const { actor } = await makeUser();
+        // JSON can carry an object whose own `toString` is null, which throws on `String()`.
+        const unprintable = { toString: null };
+        for (const call of [
+            () => driver.read({ uid: 'x', subject: unprintable }),
+            () => driver.read({ uid: unprintable }),
+            () => driver.select({ subject: unprintable }),
+            () => driver.select({ limit: unprintable }),
+            () => driver.mark_shown({ uid: unprintable }),
+            () => driver.mark_acknowledged({ uid: unprintable }),
+        ]) {
+            await expect(withActor(actor, call)).rejects.toMatchObject({
+                statusCode: 400,
+                legacyCode: 'bad_request',
+            });
+        }
+    });
+});
