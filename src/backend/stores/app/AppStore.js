@@ -518,7 +518,7 @@ export class AppStore extends PuterStore {
             .digest('base64url');
         const entryKey = `${HOSTED_APP_CACHE_KEY_PREFIX}:${ownerUserId}:${candidateHash}`;
         const generationKey = this.#listGenerationKey(ownerUserId);
-        const changedKey = this.#hostedChangedKey(ownerUserId);
+        const changedKey = this.#listChangedKey(ownerUserId);
 
         let generation = null;
         let changed = false;
@@ -591,9 +591,12 @@ export class AppStore extends PuterStore {
         }
     }
 
-    /** Set for a moment after any of `ownerUserId`'s apps change. */
-    #hostedChangedKey(ownerUserId) {
-        return `${HOSTED_APP_CACHE_KEY_PREFIX}:changed:${ownerUserId}${CACHE_TOMBSTONE_SUFFIX}`;
+    /**
+     * Set for a replica's lag after a write to the scope's apps: read the
+     * primary and cache nothing.
+     */
+    #listChangedKey(scope) {
+        return `${HOSTED_APP_CACHE_KEY_PREFIX}:changed:${scope}${CACHE_TOMBSTONE_SUFFIX}`;
     }
 
     /**
@@ -748,7 +751,9 @@ export class AppStore extends PuterStore {
         const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
         const limit = filters.limit ?? 500;
         const offset = filters.offset ?? 0;
-        const generation = await this.#listGeneration(filters.ownerUserId);
+        const { generation, changed } = await this.#listState(
+            filters.ownerUserId,
+        );
         const cacheKey =
             generation &&
             `${LIST_CACHE_KEY_PREFIX}:${generation}:${JSON.stringify([
@@ -776,7 +781,10 @@ export class AppStore extends PuterStore {
             sql += ' OFFSET ?';
             sqlParams.push(offset);
         }
-        const rows = await this.clients.db.read(sql, sqlParams);
+        // Changed moments ago: the replica may not have it yet.
+        const rows = changed
+            ? await this.clients.db.pread(sql, sqlParams)
+            : await this.clients.db.read(sql, sqlParams);
         const apps = rows.map((r) => this.#normalizeRow(r));
 
         if (cacheKey) void this.#writeListCache(cacheKey, apps);
@@ -1590,6 +1598,34 @@ export class AppStore extends PuterStore {
         }
     }
 
+    /**
+     * The scope's list generation, null while its apps changed moments ago, and
+     * whether they did, in one round trip.
+     */
+    async #listState(ownerUserId) {
+        const scope = ownerUserId ?? 'all';
+        let current;
+        let changed = false;
+        try {
+            const results =
+                (await this.clients.redis
+                    .pipeline()
+                    .get(this.#listGenerationKey(scope))
+                    .exists(this.#listChangedKey(scope))
+                    .exec()) ?? [];
+            current = results[0]?.[1];
+            changed = Number(results[1]?.[1]) > 0;
+        } catch {
+            return { generation: null, changed: false };
+        }
+        if (changed) return { generation: null, changed };
+        const generation =
+            typeof current === 'string'
+                ? current
+                : await this.#listGeneration(ownerUserId);
+        return { generation, changed };
+    }
+
     #listGenerationKey(scope) {
         return `${LIST_CACHE_KEY_PREFIX}:gen:${scope}`;
     }
@@ -1622,11 +1658,10 @@ export class AppStore extends PuterStore {
         for (const app of apps) {
             if (app?.owner_user_id != null) scopes.add(app.owner_user_id);
         }
-        // Before the generation, so a peer that sees the new generation also
+        // Before the generation, so a node that sees the new generation also
         // reads the primary until its replica catches up.
-        const owners = [...scopes].filter((scope) => scope !== 'all');
         await this.publishCacheKeys({
-            keys: owners.map((owner) => this.#hostedChangedKey(owner)),
+            keys: [...scopes].map((scope) => this.#listChangedKey(scope)),
             serializedData: '1',
             ttlSeconds: CACHE_TOMBSTONE_TTL_SECONDS,
             broadcast: true,
