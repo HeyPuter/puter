@@ -2,9 +2,12 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
-## December 31, 2026
+## January 1, 2027
 
 - Added `access: 'link'` to [`puter.perms.request()`](/Perms/request/), which asks the user to let your app share items in a folder with "anyone with the link" through [`puter.fs.share()`](/FS/share/#links-an-app-makes). Without it, an app gets `link_permission_required` instead of `forbidden`.
+
+## December 31, 2026
+
 - Changed file metadata, file search with [`puter.fs.search()`](/FS/search/) and [`puter.fs.searchCounts()`](/FS/searchCounts/), file versions, and links from [`puter.fs.share()`](/FS/share/) that work without an account to be on for every account instead of some.
 - Changed the AppData folder a deleted app leaves behind so other apps can't list, read, copy, share or publish it, even with access to the user's home or AppData folder. The user keeps full access.
 
