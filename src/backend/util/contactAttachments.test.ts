@@ -475,4 +475,9 @@ describe('attachment reporting helpers', () => {
         expect(summary).toContain('shot.png');
         expect(summary).toContain('2.0 KB');
     });
+
+    it('picks the size unit after rounding in the summary', () => {
+        expect(attachmentSummary([shot(1024 * 1024 - 1)])).toContain('1.0 MB');
+        expect(attachmentSummary([shot(1024 * 1024 - 52)])).toContain('1023.9 KB');
+    });
 });
