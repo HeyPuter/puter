@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { isUniqueViolation } from '../../util/dbError.js';
 import { PuterStore } from '../types';
 
 /** One row of `user_block`. `created_at` is unix seconds. */
@@ -88,10 +89,9 @@ export class UserBlockStore extends PuterStore {
             );
             return true;
         } catch (err) {
-            // Two clicks can race past the check above; the unique index
-            // decides, and losing that race is the outcome the caller wanted.
-            if (await this.isBlocked(blockerUserId, blockedUserId))
-                return false;
+            // The check above can miss a block made moments ago; the unique
+            // index decides, and one already there is what the caller wanted.
+            if (isUniqueViolation(err)) return false;
             throw err;
         }
     }
