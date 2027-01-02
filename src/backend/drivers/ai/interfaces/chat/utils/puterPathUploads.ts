@@ -21,12 +21,21 @@ import type { Actor } from '../../../../../core/actor.js';
 import type { FSService } from '../../../../../services/fs/FSService.js';
 import type { FSEntryStore } from '../../../../../stores/fs/FSEntryStore.js';
 import type { S3ObjectStore } from '../../../../../stores/fs/S3ObjectStore.js';
+import { sniffImageMime } from '../../../../../util/mediaSniff.js';
+import type { LoadedFile } from '../../../../util/fileInput.js';
 import { resolvePuterFileParts, type PuterFilePart } from './puterFileParts.js';
 
 // Chat Completions doesn't support file inputs, so we inline files as
 // base64 data URLs. 5MB is the practical cap before token counts and
 // request payloads get out of hand.
 export const MAX_FILE_SIZE = 5 * 1_000_000;
+
+/** The image types every vision model reads. */
+const COMMON_IMAGE_MIME_TYPES = new Set([
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+]);
 
 interface ContentPart {
     puter_path?: string;
@@ -50,6 +59,7 @@ export async function processPuterPathUploads(
     stores: { fsEntry: FSEntryStore; s3Object: S3ObjectStore },
     fsService: FSService,
     actor: Actor | undefined,
+    modelReadsImages = true,
 ): Promise<void> {
     const files = await resolvePuterFileParts<ContentPart>(
         messages,
@@ -58,18 +68,35 @@ export async function processPuterPathUploads(
         actor,
         MAX_FILE_SIZE,
     );
-    await Promise.all(files.map(processPart));
+    await Promise.all(files.map((file) => processPart(file, modelReadsImages)));
 }
 
-async function processPart({
-    part,
-    load,
-}: PuterFilePart<ContentPart>): Promise<void> {
+/**
+ * Files with no ContentType already use the filename. Only promote a generic
+ * attachment from a text note when both the bytes and model support it.
+ */
+function sendableMimeType(
+    loaded: LoadedFile,
+    modelReadsImages: boolean,
+): string {
+    if (!loaded.mimeTypeWasGeneric) {
+        return loaded.mimeType ?? 'application/octet-stream';
+    }
+    const sniffed = modelReadsImages ? sniffImageMime(loaded.buffer) : null;
+    return sniffed && COMMON_IMAGE_MIME_TYPES.has(sniffed)
+        ? sniffed
+        : 'application/octet-stream';
+}
+
+async function processPart(
+    { part, load }: PuterFilePart<ContentPart>,
+    modelReadsImages: boolean,
+): Promise<void> {
     delete part.puter_path;
 
     try {
         const loaded = await load();
-        const mimeType = loaded.mimeType ?? 'application/octet-stream';
+        const mimeType = sendableMimeType(loaded, modelReadsImages);
         const base64 = loaded.buffer.toString('base64');
 
         if (mimeType.startsWith('image/')) {

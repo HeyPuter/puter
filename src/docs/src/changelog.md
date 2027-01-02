@@ -22,6 +22,7 @@ New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day,
 - Fixed [`puter.ai.img2txt()`](/AI/img2txt/), [`puter.ai.speech2txt()`](/AI/speech2txt/), [`puter.ai.speech2speech()`](/AI/speech2speech/), [`puter.ai.txt2img()`](/AI/txt2img/) and [`puter.ai.txt2vid()`](/AI/txt2vid/) answering an input URL that can't be reached with a server error. They reject with `bad_request`.
 - Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with `internal_error` when an AI provider answers with a reply that can't be read. It rejects with `upstream_provider_unavailable`.
 - Fixed [`puter.ai.txt2vid()`](/AI/txt2vid/) rejecting with `internal_error` when the connection to the provider drops while the job is being created. It rejects with `upstream_failed`.
+- Fixed [`puter.ai.chat()`](/AI/chat/), [`puter.ai.img2txt()`](/AI/img2txt/) with Mistral and [`puter.ai.speech2txt()`](/AI/speech2txt/) with Gemini not reading files saved without a file type, such as a PNG uploaded over WebDAV or written with [`puter.fs.write()`](/FS/write/) from an `ArrayBuffer`. In chat this covers PNG, JPEG and WebP images on models that list image support, and PDF and text files on Claude.
 
 ## December 28, 2026
 

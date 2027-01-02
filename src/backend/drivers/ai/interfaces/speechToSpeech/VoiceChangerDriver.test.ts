@@ -766,7 +766,7 @@ describe('VoiceChangerDriver.convert error mapping', () => {
 describe('VoiceChangerDriver.convert file inputs', () => {
     it.each([
         ['audio/wav; charset=binary', undefined, 'audio/wav'],
-        ['application/octet-stream', 'pcm_s16le_16', 'application/octet-stream'],
+        ['application/octet-stream', 'pcm_s16le_16', 'audio/wav'],
     ])(
         'loads HTTPS audio with MIME %s through secureFetch',
         async (contentType, fileFormat, expectedMime) => {

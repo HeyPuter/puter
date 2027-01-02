@@ -97,6 +97,7 @@ import {
 import {
     messagesHavePuterPaths,
     modelSupportsModality,
+    modelSupportsVision,
     normalizeMediaParts,
     requiredInputModalities,
 } from './utils/mediaParts.js';
@@ -3096,6 +3097,7 @@ export class ChatCompletionDriver extends PuterDriver {
             { fsEntry: this.stores.fsEntry, s3Object: this.stores.s3Object },
             this.services.fs,
             actor,
+            modelSupportsVision(model),
         );
         // What a Puter file holds is only known once it's read.
         assertInputModalities(model, args.messages);

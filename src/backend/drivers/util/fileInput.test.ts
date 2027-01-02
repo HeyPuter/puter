@@ -324,6 +324,49 @@ describe('loadFileInput FS path', () => {
         expect(result.fsEntry?.path).toBe(path);
     });
 
+    it.each([
+        ['application/octet-stream', 'photo.png', 'image/png'],
+        ['Application/Octet-Stream; charset=binary', 'photo.png', 'image/png'],
+        ['binary/octet-stream', 'report.pdf', 'application/pdf'],
+        ['', 'photo.png', 'image/png'],
+        [undefined, 'photo.png', 'image/png'],
+        ['application/octet-stream', 'photo', 'application/octet-stream'],
+        ['application/octet-stream', 'data.bin', 'application/octet-stream'],
+    ])(
+        'goes by the name of a file stored as %j: %s is %s',
+        async (stored, name, expected) => {
+            const { actor, userId } = await makeUser();
+            const path = `/${actor.user!.username!}/Documents/${name}`;
+            const body = Buffer.from('bytes');
+            await withActor(actor, () =>
+                server.services.fs.write(userId, {
+                    fileMetadata: {
+                        path,
+                        size: body.byteLength,
+                        contentType: stored,
+                    },
+                    fileContent: body,
+                }),
+            );
+
+            const result = await callLoadFileInput(actor, path);
+            expect(result.mimeType).toBe(expected);
+            expect(result.mimeTypeWasGeneric).toBe(true);
+        },
+    );
+
+    it('keeps a specific stored type over what the name suggests', async () => {
+        const { actor, userId } = await makeUser();
+        const path = `/${actor.user!.username!}/Documents/photo.png`;
+        await withActor(actor, () =>
+            writeFile(userId, path, Buffer.from('jpeg'), 'image/jpeg'),
+        );
+
+        const result = await callLoadFileInput(actor, path);
+        expect(result.mimeType).toBe('image/jpeg');
+        expect(result.mimeTypeWasGeneric).toBe(false);
+    });
+
     it('returns empty bytes for an empty file with no backing S3 object', async () => {
         // Files created via touch have size 0 and a null bucket — no S3
         // object exists. loadFileInput must return empty content rather than
@@ -564,6 +607,27 @@ describe('loadFileInput web URL', () => {
         expect(loaded.mimeType).toBe('image/png');
         expect(loaded.filename).toBe('scan.png');
     });
+
+    it.each([
+        ['application/octet-stream', 'scan.png?sig=a.b', 'image/png'],
+        ['binary/octet-stream', 'scan.pdf', 'application/pdf'],
+        ['application/octet-stream', 'scan', 'application/octet-stream'],
+    ])(
+        'goes by the URL of a file served as %s: %s is %s',
+        async (served, name, expected) => {
+            const { actor } = await makeUser();
+            secureFetchMock.mockResolvedValueOnce(
+                new Response('bytes', { headers: { 'content-type': served } }),
+            );
+
+            const loaded = await callLoadFileInput(
+                actor,
+                `https://example.com/${name}`,
+                { acceptWebInput: true },
+            );
+            expect(loaded.mimeType).toBe(expected);
+        },
+    );
 
     it('refuses a declared content-length over maxBytes without reading the body', async () => {
         const { actor } = await makeUser();

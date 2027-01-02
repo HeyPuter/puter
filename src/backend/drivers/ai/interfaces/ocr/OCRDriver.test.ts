@@ -970,6 +970,39 @@ describe('OCRDriver.recognize (mistral)', () => {
         expect(imageCall![0].document.type).toBe('image_url');
     });
 
+    it.each([
+        ['scan.png', 'image_url', 'data:image/png;base64,'],
+        ['notes.txt', 'document_url', 'data:text/plain;base64,'],
+    ])(
+        'sends %s stored with the generic type as %s',
+        async (name, type, prefix) => {
+            const { actor, userId } = await makeUser();
+            const path = `/${actor.user.username}/${name}`;
+            const buf = Buffer.from('bytes');
+            await server.services.fs.write(userId, {
+                fileMetadata: {
+                    path,
+                    size: buf.byteLength,
+                    contentType: 'application/octet-stream',
+                },
+                fileContent: buf,
+            });
+            mistralOcrProcessMock.mockResolvedValueOnce({ pages: [] });
+
+            await withActor(actor, () =>
+                driver.recognize({ source: { path }, provider: 'mistral' }),
+            );
+
+            const { document } = mistralOcrProcessMock.mock.calls[0]![0];
+            expect(document.type).toBe(type);
+            const url =
+                type === 'image_url'
+                    ? document.imageUrl.url
+                    : document.documentUrl;
+            expect(url.startsWith(prefix)).toBe(true);
+        },
+    );
+
     it('forwards page filters and annotation options to Mistral when supplied', async () => {
         const { actor } = await makeUser();
         mistralOcrProcessMock.mockResolvedValueOnce({

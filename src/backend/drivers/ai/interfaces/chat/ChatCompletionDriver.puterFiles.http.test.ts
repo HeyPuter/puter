@@ -41,7 +41,11 @@ interface UpstreamCall {
     method: string;
     url: string;
     bytes: number;
+    /** The request body, unless it is too large to be worth keeping. */
+    body: string;
 }
+
+const MAX_KEPT_BODY_BYTES = 64 * 1024;
 
 let upstream: Server;
 let env: PuterTestEnv;
@@ -83,14 +87,20 @@ beforeAll(async () => {
             return;
         }
         let bytes = 0;
+        const kept: Buffer[] = [];
         req.on('data', (chunk: Buffer) => {
             bytes += chunk.byteLength;
+            if (bytes <= MAX_KEPT_BODY_BYTES) kept.push(chunk);
         });
         req.once('end', () => {
             upstreamCalls.push({
                 method: req.method ?? '',
                 url: req.url ?? '',
                 bytes,
+                body:
+                    bytes <= MAX_KEPT_BODY_BYTES
+                        ? Buffer.concat(kept).toString('utf8')
+                        : '',
             });
             res.setHeader('Content-Type', 'application/json');
             if (req.url?.startsWith('/v1/files') && req.method === 'POST') {
@@ -152,7 +162,10 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-const writePng = async (bytes: number): Promise<string> => {
+const writePng = async (
+    bytes: number,
+    contentType: string | undefined = 'image/png',
+): Promise<string> => {
     const user = await env.server.stores.user.getByUsername(
         env.users.user.username,
     );
@@ -160,7 +173,7 @@ const writePng = async (bytes: number): Promise<string> => {
     const body = Buffer.alloc(bytes, 7);
     PNG_MAGIC.copy(body);
     await env.server.services.fs.write(user!.id, {
-        fileMetadata: { path, size: bytes, contentType: 'image/png' },
+        fileMetadata: { path, size: bytes, contentType },
         fileContent: body,
     });
     return path;
@@ -308,3 +321,34 @@ it('reads and sends as many parts as the cap allows', async () => {
         PUBLISHED_MAX_PARTS * 64,
     );
 }, 60_000);
+
+// A file uploaded without a type is stored as `application/octet-stream`.
+describe('a PNG stored with the generic type, in a chat request', () => {
+    it('keeps the text note when Ollama reports no input modalities', async () => {
+        const path = await writePng(64, 'application/octet-stream');
+
+        expect((await chat(OLLAMA_MODEL, [path])).status).toBe(200);
+
+        const call = posts().find((c) => c.url.includes('/chat/completions'));
+        const { messages } = JSON.parse(call!.body);
+        expect(messages.at(-1).content[1]).toMatchObject({
+            type: 'text',
+            text: expect.stringContaining('unsupported MIME type'),
+        });
+    });
+
+    it('reaches Claude as an image', async () => {
+        const path = await writePng(64, 'application/octet-stream');
+
+        expect((await chat(CLAUDE_MODEL, [path])).status).toBe(200);
+
+        const upload = posts().find((c) => c.url.startsWith('/v1/files'));
+        expect(upload!.body).toContain('Content-Type: image/png');
+        const call = posts().find((c) => c.url.startsWith('/v1/messages'));
+        const { messages } = JSON.parse(call!.body);
+        expect(messages.at(-1).content[1]).toMatchObject({
+            type: 'image',
+            source: { type: 'file' },
+        });
+    });
+});
