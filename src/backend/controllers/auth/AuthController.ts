@@ -4111,9 +4111,19 @@ if (window.opener) {
                 { legacyCode: 'bad_request' },
             );
         }
+        if (
+            typeof target_username !== 'string' ||
+            typeof permission !== 'string'
+        ) {
+            throw new HttpError(
+                400,
+                '`target_username` and `permission` must be strings',
+                { legacyCode: 'bad_request' },
+            );
+        }
         // Only unsharing retires the handle along with its grant; withdrawing
         // the grant alone would leave the share listed and dead.
-        if (typeof permission === 'string' && isKvSharePermission(permission))
+        if (isKvSharePermission(permission))
             throw new HttpError(
                 400,
                 'Stop a key-value share with `puter.kv.unshare()` (`DELETE /kv/shares/:handle`)',
@@ -4123,7 +4133,7 @@ if (window.opener) {
             req.actor!,
             target_username,
             permission,
-            meta,
+            meta ?? undefined,
         );
         // The share index is what listings read, so it has to go with the
         // grant — otherwise the item keeps reporting itself as shared.
@@ -4502,8 +4512,8 @@ if (window.opener) {
             req.actor!,
             app_uid,
             permission,
-            extra,
-            meta,
+            extra ?? undefined,
+            meta ?? undefined,
         );
         res.json({});
     }
@@ -4535,14 +4545,14 @@ if (window.opener) {
             await this.services.permission.revokeDevAppAll(
                 req.actor!,
                 app_uid,
-                meta,
+                meta ?? undefined,
             );
         } else {
             await this.services.permission.revokeDevAppPermission(
                 req.actor!,
                 app_uid,
                 permission,
-                meta,
+                meta ?? undefined,
             );
         }
         res.json({});
