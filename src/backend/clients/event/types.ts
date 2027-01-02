@@ -552,6 +552,11 @@ export type EventMap = {
         sub: string;
         email: string | null;
         email_verified: boolean;
+        /**
+         * Whether it is the person's own account, not one an organization runs.
+         * Left out when the caller only has the claims.
+         */
+        personal_account?: boolean;
         /** Every claim the caller has for the identity. */
         claims: Record<string, unknown>;
         /** The account already linked to the identity, without credentials. */
