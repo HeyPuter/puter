@@ -266,7 +266,11 @@ describe('buildUserDetails lookups', () => {
                 },
                 { isUser: true },
             );
-            expect(warn.mock.calls).toEqual([
+            // Another file's server can log to the console of this worker.
+            const own = warn.mock.calls.filter(([message]) =>
+                String(message).startsWith('[user-details]'),
+            );
+            expect(own).toEqual([
                 ['[user-details] team lookup failed:', expect.any(Error)],
             ]);
         } finally {
