@@ -280,6 +280,12 @@ class UsageLimitDialog extends (globalThis.HTMLElement || Object) {
     connectedCallback () {
         const dialog = this.shadowRoot.querySelector('dialog');
 
+        // Native dismissal leaves the host in the document, blocking the next prompt.
+        dialog.addEventListener('cancel', (event) => {
+            event.preventDefault();
+            this.close();
+        });
+
         this.shadowRoot.querySelector('.close-btn').addEventListener('click', () => {
             this.close();
         });
