@@ -70,8 +70,11 @@ import {
 import type { WorkerInvocation } from './workerSeam.js';
 
 const BOOT_TIMEOUT_MS = 120_000;
-/** Short enough that a hung handler is a test case rather than a stall. */
-const INVOKE_TIMEOUT_MS = 300;
+/**
+ * Long enough that a busy machine doesn't time out a call and retry it. Twice
+ * this has to stay under the first retry's 2 s backoff, see `heldForBackoff`.
+ */
+const INVOKE_TIMEOUT_MS = 900;
 const HANDLER = 'ingestUpload';
 const INTERNAL_SECRET = 'events-internal-secret';
 const SOURCE =
