@@ -293,6 +293,7 @@ describe('InfronProvider construction', () => {
             baseURL: 'https://llm.onerouter.pro/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -309,6 +310,7 @@ describe('InfronProvider construction', () => {
             baseURL: 'https://custom.infron.example/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

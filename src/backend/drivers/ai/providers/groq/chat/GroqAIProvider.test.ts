@@ -145,6 +145,7 @@ describe('GroqAIProvider construction', () => {
             maxRetries: 0,
 
             timeout: 60_000,
+            fetch: expect.any(Function),
 
         });
     });

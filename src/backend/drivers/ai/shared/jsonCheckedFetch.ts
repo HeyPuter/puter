@@ -33,14 +33,22 @@ export const jsonCheckedFetch = async (
 ): Promise<Response> => {
     const response = await (init == null ? fetch(input) : fetch(input, init));
     const type = response.headers?.get('content-type') ?? '';
-    if (!response.ok || !/^application\/json\b/i.test(type)) return response;
+    if (
+        !response.ok ||
+        !/^application\/(?:[^\s;/]+\+)?json\s*(?:;|$)/i.test(type)
+    ) {
+        return response;
+    }
     let text: string;
     try {
-        text = (
-            await readBoundedBody(response, MAX_JSON_RESPONSE_BYTES)
-        ).toString('utf8');
+        // Drops a byte order mark, as `response.json()` does.
+        text = new TextDecoder().decode(
+            await readBoundedBody(response, MAX_JSON_RESPONSE_BYTES),
+        );
         JSON.parse(text);
     } catch {
+        // A timeout or a caller that left isn't an unreadable answer.
+        init?.signal?.throwIfAborted();
         return Response.json(
             {
                 error: {

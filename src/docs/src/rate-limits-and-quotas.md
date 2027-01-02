@@ -134,7 +134,7 @@ A URL given as the audio for [`speech2txt()`](/AI/speech2txt/) or [`speech2speec
 
 With `puter_output_path` set on [`txt2img()`](/AI/txt2img/) or [`txt2vid()`](/AI/txt2vid/), a result the model returns as a URL is downloaded into the file within 5 minutes and up to 256 MiB. A slower download fails with `504 upstream_timeout` and a larger one with `502 internal_error`. The generation is still charged.
 
-The standard chat timeout is 10 minutes for a response to start, or to finish if it isn't streamed. Stream durations depend on the provider. Native Gemini applies the 10-minute timeout to the whole response, including streaming. Groq uses 60 seconds to start a response. Mistral streams have no timeout of their own. If the caller disconnects, a stream that's still running gets 10 more minutes to finish, and is then stopped. See the [AI model directory](https://developer.puter.com/ai/models/) for model specifications.
+The standard chat timeout is 10 minutes for a response to start, or to finish if it isn't streamed. Stream durations depend on the provider. Native Gemini applies the 10-minute timeout to the whole response, including streaming. Groq uses 60 seconds instead of 10 minutes. Mistral streams have no timeout of their own. If the caller disconnects, a stream that's still running gets 10 more minutes to finish, and is then stopped. See the [AI model directory](https://developer.puter.com/ai/models/) for model specifications.
 
 GPT-6.2 Astra, GPT-6.2 Sol, and GPT-6.1 Terra have a 1,050,000-token context window and a maximum output of 128,000 tokens. Requests with more than 272,000 input tokens are charged at twice the input and cache rates and 1.5 times the output rate for the whole request.
 
@@ -1096,6 +1096,8 @@ An account can also hold at most **150** open connections from one origin, so a 
 Every driver call also counts toward **8,000 calls/min**, before the per-API limits above. It only exists to catch runaway loops; a client that hits it is looping. A [worker](#workers) gets this number for each visitor.
 
 JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus image, Together image and video, and xAI image clients are capped at 64 MiB. Larger replies fail with `502 upstream_failed`.
+
+Non-streaming [`puter.ai.chat()`](/AI/chat/) replies from most providers are capped at 64 MiB. A larger reply fails with `400 upstream_provider_unavailable` when no other provider can answer the request.
 
 
 ## Storage quota

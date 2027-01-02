@@ -162,6 +162,7 @@ describe('ZAIProvider construction', () => {
             baseURL: 'https://api.z.ai/api/paas/v4',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -172,6 +173,7 @@ describe('ZAIProvider construction', () => {
             baseURL: 'https://staging.z.ai/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

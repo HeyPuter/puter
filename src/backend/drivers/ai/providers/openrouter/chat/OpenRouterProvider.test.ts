@@ -250,6 +250,7 @@ describe('OpenRouterProvider construction', () => {
             baseURL: 'https://openrouter.ai/api/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 
@@ -266,6 +267,7 @@ describe('OpenRouterProvider construction', () => {
             baseURL: 'https://custom.openrouter.example/api/v1',
             maxRetries: 0,
             timeout: 10 * 60 * 1000,
+            fetch: expect.any(Function),
         });
     });
 });

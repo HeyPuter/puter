@@ -3555,6 +3555,143 @@ describe('ChatCompletionDriver service speed', () => {
     );
 });
 
+describe('ChatCompletionDriver provider replies over the real SDKs', () => {
+    // The SDK clients pick up `fetch` when they are built, so it is stubbed first.
+    const makeVendorDriver = async (configKey: string, upstream: typeof fetch) => {
+        vi.stubGlobal('fetch', upstream);
+        const d = new ChatCompletionDriver(
+            {
+                providers: {
+                    [configKey]: {
+                        apiKey: 'test-key',
+                        // groq-sdk's own HTTP client would get past the stub.
+                        ...(configKey === 'groq'
+                            ? { apiBaseUrl: 'http://groq.invalid' }
+                            : {}),
+                    },
+                    ollama: { enabled: false },
+                },
+            } as never,
+            server.clients,
+            server.stores,
+            server.services,
+        );
+        await d.onServerStart();
+        return d;
+    };
+
+    beforeEach(() => {
+        clearUnhealthyRoutes();
+    });
+
+    afterEach(() => {
+        clearUnhealthyRoutes();
+        vi.unstubAllGlobals();
+    });
+
+    it.each([
+        ['byteplus', 'byteplus', 'seed-2-0-lite-260428'],
+        ['openai-completion', 'openai-completion', 'gpt-6.1-sol'],
+        ['openai-completion', 'openai-responses', 'gpt-6.1-sol'],
+        [
+            'openai-completion',
+            'openai-responses',
+            'gpt-6.1-sol',
+            'application/vnd.api+json; charset=utf-8',
+        ],
+        ['claude', 'claude', 'claude-opus-5-5'],
+        ['groq', 'groq', 'openai/gpt-oss-20b'],
+        ['gemini', 'gemini', 'gemini-2.5-flash'],
+        ['gemini', 'gemini', 'gemini-4-hydrogen'],
+    ])(
+        'reports a 200 whose JSON body cannot be parsed as an unavailable provider (%s config, %s, %s)',
+        async (configKey, provider, model, contentType = 'application/json') => {
+            const upstream = vi.fn(
+                async () =>
+                    new Response('<html>Bad gateway</html>', {
+                        headers: { 'content-type': contentType },
+                    }),
+            );
+            const d = await makeVendorDriver(configKey, upstream);
+            try {
+                await expect(
+                    withTestActor(() =>
+                        d.complete({
+                            model,
+                            provider,
+                            messages: [{ role: 'user', content: 'Hello' }],
+                            fallback: false,
+                            max_tokens: 32,
+                        }),
+                    ),
+                ).rejects.toMatchObject({
+                    statusCode: 400,
+                    legacyCode: 'upstream_provider_unavailable',
+                });
+                expect(upstream).toHaveBeenCalledTimes(1);
+            } finally {
+                d.onServerShutdown();
+            }
+        },
+    );
+
+    it.each([
+        ['byteplus', 'seed-2-0-lite-260428'],
+        ['groq', 'openai/gpt-oss-20b'],
+    ])(
+        'hands on each streamed chunk from %s before the reply ends',
+        async (provider, model) => {
+            let body!: ReadableStreamDefaultController<Uint8Array>;
+            const send = (delta: object, finish: string | null) =>
+                body.enqueue(
+                    new TextEncoder().encode(
+                        `data: ${JSON.stringify({
+                            id: 'c1',
+                            object: 'chat.completion.chunk',
+                            choices: [
+                                { index: 0, delta, finish_reason: finish },
+                            ],
+                        })}\n\n`,
+                    ),
+                );
+            const d = await makeVendorDriver(
+                provider,
+                async () =>
+                    new Response(
+                        new ReadableStream<Uint8Array>({
+                            start(controller) {
+                                body = controller;
+                                send({ content: 'first' }, null);
+                            },
+                        }),
+                        { headers: { 'content-type': 'text/event-stream' } },
+                    ),
+            );
+            try {
+                const { stream } = (await withTestActor(() =>
+                    d.complete({
+                        model,
+                        provider,
+                        messages: [{ role: 'user', content: 'Hello' }],
+                        fallback: false,
+                        max_tokens: 32,
+                        stream: true,
+                    }),
+                )) as unknown as { stream: Readable };
+                const chunks = stream[Symbol.asyncIterator]();
+                // The upstream is still open here.
+                const { value } = await chunks.next();
+                expect(String(value)).toContain('first');
+                send({}, 'stop');
+                body.close();
+                while (!(await chunks.next()).done);
+            } finally {
+                d.onServerShutdown();
+            }
+        },
+    );
+});
+
 describe('ChatCompletionDriver.complete option shapes', () => {
     const hi = [{ role: 'user', content: 'hi' }];
 
